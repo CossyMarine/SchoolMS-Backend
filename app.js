@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 
+import publicRoutes from "./routes/publicRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
 import academicRoutes from "./routes/academicRoutes.js";
 import studentRoutes from "./routes/studentRoutes.js";
@@ -36,6 +37,7 @@ app.get("/", (req, res) => {
   res.json({ status: `${process.env.SCHOOL_NAME || "School"} MS backend running` });
 });
 
+app.use("/api/public", publicRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api", academicRoutes); // /api/classes, /api/subjects, /api/school-config
 app.use("/api/students", studentRoutes);
