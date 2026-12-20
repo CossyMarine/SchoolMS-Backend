@@ -6,7 +6,7 @@ import Class from "../models/Class.js";
 import School from "../models/School.js";
 import Dorm from "../models/Dorm.js";
 import Counter from "../models/Counter.js";
-import { generateAdmissionNumber } from "../utils/admissionNumber.js";
+import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumber.js";
 import { logAction } from "../models/AuditLog.js";
 
 // Resolves gender + dorm for a new admission against the school's configured
@@ -61,14 +61,8 @@ export const previewNextAdmissionNumber = async (req, res) => {
 
     const school = await School.getConfig();
     const seq = await Counter.peekNextSequence(`admission-${academicYear}`);
-    const admissionNumber = school.admissionNumberFormat.replace(
-      /\{SEQ(?::(\d+))?\}|\{YEAR\}/g,
-      (match, padLength) => {
-        if (match === "{YEAR}") return academicYear;
-        const pad = padLength ? parseInt(padLength, 10) : 0;
-        return String(seq).padStart(pad, "0");
-      }
-    );
+    const admissionNumber = formatAdmission(school.admissionNumberFormat, academicYear, seq);
+
     res.json({ admissionNumber });
   } catch (err) {
     res.status(500).json({ message: "Failed to preview admission number", error: err.message });
