@@ -1,6 +1,7 @@
 // controllers/academicController.js
 import Class from "../models/Class.js";
 import Subject from "../models/Subject.js";
+import ClassSubject from "../models/ClassSubject.js";
 import Teacher from "../models/Teacher.js";
 import Student from "../models/Student.js";
 import School from "../models/School.js";
@@ -233,6 +234,7 @@ export const updateSubject = async (req, res) => {
 export const deleteSubject = async (req, res) => {
   const subject = await Subject.findByIdAndDelete(req.params.id);
   if (!subject) return res.status(404).json({ message: "Subject not found" });
+  await ClassSubject.deleteMany({ subject: subject._id }); // don't leave orphaned class assignments
   res.json({ message: "Subject deleted" });
 };
 
