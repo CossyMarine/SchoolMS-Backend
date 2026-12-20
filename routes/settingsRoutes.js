@@ -1,12 +1,29 @@
 // routes/settingsRoutes.js
 import express from "express";
-import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
-import { getSettings, updateSettings, getPublicSettings } from "../controllers/settingsController.js";
+import { protect, authorize } from "../Middlewares/auth.js";
+import {
+  updateProfile, updateSystem,
+  addYear, updateYear, setCurrentYear, deleteYear,
+  addFeeType, updateFeeType, deleteFeeType,
+  listAuditLogs, changePassword,
+} from "../controllers/settingsController.js";
 
 const router = express.Router();
+router.use(protect, authorize("admin"));
 
-router.get("/public", getPublicSettings);
-router.get("/", protect, authorize("admin"), checkPermission("settings"), getSettings);
-router.patch("/", protect, authorize("admin"), checkPermission("settings"), updateSettings);
+router.patch("/profile", updateProfile);
+router.patch("/system", updateSystem);
+
+router.post("/years", addYear);
+router.patch("/years/:yearId", updateYear);
+router.patch("/years/:yearId/current", setCurrentYear);
+router.delete("/years/:yearId", deleteYear);
+
+router.post("/fee-types", addFeeType);
+router.patch("/fee-types/:id", updateFeeType);
+router.delete("/fee-types/:id", deleteFeeType);
+
+router.get("/audit-logs", listAuditLogs);
+router.patch("/account/password", changePassword);
 
 export default router;
