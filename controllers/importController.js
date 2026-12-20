@@ -6,7 +6,43 @@ import Teacher from "../models/Teacher.js";
 import User from "../models/User.js";
 import Class from "../models/Class.js";
 
-// Expected columns for student import sheet:
+// Reads a cell as plain text. ExcelJS returns objects (not strings) for
+// hyperlinks, rich text, and formulas, so String(value) would give "[object Object]".
+const cellText = (c) => {
+  const v = c?.value;
+  if (v == null) return "";
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === "object") {
+    if (v.richText) return v.richText.map((r) => r.text).join("").trim();
+    return String(v.text ?? v.result ?? "").trim();
+  }
+  return String(v).trim();
+};
+
+// Normalises header names so "Admission No.", "admission_no", "ADMISSION NO" all match
+const norm = (s) => String(s).toLowerCase().replace(/[^a-z]/g, "");
+
+// Builds a header-name -> column-index map from row 1 and returns a getter.
+// getter(row, fallbackIndex, ...headerNames) finds the column by header name,
+// and falls back to the original fixed column position if no header matches.
+const buildReader = (sheet) => {
+  const col = {};
+  sheet.getRow(1).eachCell((cell, i) => {
+    col[norm(cellText(cell))] = i;
+  });
+
+  const index = (fallback, names) => {
+    const key = names.map(norm).find((n) => col[n]);
+    return key ? col[key] : fallback;
+  };
+
+  const text = (row, fallback, ...names) => cellText(row.getCell(index(fallback, names)));
+  const raw = (row, fallback, ...names) => row.getCell(index(fallback, names)).value;
+
+  return { text, raw };
+};
+
+// Expected columns for student import sheet (matched by header name, in any order):
 // admissionNumber | firstName | lastName | dateOfBirth | gender | className | stream | guardianName | guardianPhone
 
 // POST /api/import/students  (multipart file upload, field name "file")
@@ -17,6 +53,7 @@ export const importStudents = async (req, res) => {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(req.file.buffer);
     const sheet = workbook.worksheets[0];
+    const { text, raw } = buildReader(sheet);
 
     const classes = await Class.find();
     const classByName = new Map(classes.map((c) => [c.name.toLowerCase(), c]));
@@ -31,15 +68,28 @@ export const importStudents = async (req, res) => {
     sheet.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return; // header row
 
-      const admissionNumber = String(row.getCell(1).value || "").trim();
-      const firstName = String(row.getCell(2).value || "").trim();
-      const lastName = String(row.getCell(3).value || "").trim();
-      const dateOfBirth = row.getCell(4).value;
-      const gender = String(row.getCell(5).value || "").trim().toLowerCase();
-      const className = String(row.getCell(6).value || "").trim();
-      const stream = String(row.getCell(7).value || "").trim();
-      const guardianName = String(row.getCell(8).value || "").trim();
-      const guardianPhone = String(row.getCell(9).value || "").trim();
+      const admissionNumber = text(row, 1, "admissionNumber", "admissionNo", "adm");
+      const firstName = text(row, 2, "firstName");
+      const lastName = text(row, 3, "lastName");
+      const dateOfBirthRaw = raw(row, 4, "dateOfBirth", "dob");
+      const gender = text(row, 5, "gender").toLowerCase();
+      const className = text(row, 6, "className", "class");
+      const stream = text(row, 7, "stream");
+      const guardianName = text(row, 8, "guardianName");
+      const guardianPhone = text(row, 9, "guardianPhone");
+
+      // Skip completely empty rows instead of reporting them as errors
+      if (!admissionNumber && !firstName && !lastName && !className) return;
+
+      // Safely parse the date of birth (Date object, string, or Excel serial text)
+      let dateOfBirth;
+      if (dateOfBirthRaw) {
+        const parsed =
+          dateOfBirthRaw instanceof Date
+            ? dateOfBirthRaw
+            : new Date(typeof dateOfBirthRaw === "object" ? cellText({ value: dateOfBirthRaw }) : dateOfBirthRaw);
+        if (!isNaN(parsed.getTime())) dateOfBirth = parsed;
+      }
 
       const rowErrors = [];
       if (!admissionNumber) rowErrors.push("Missing admission number");
@@ -52,7 +102,7 @@ export const importStudents = async (req, res) => {
       if (admissionNumber && seenInFile.has(admissionNumber)) {
         rowErrors.push(`Duplicate admission number within file: ${admissionNumber}`);
       }
-      seenInFile.add(admissionNumber);
+      if (admissionNumber) seenInFile.add(admissionNumber);
 
       const classDoc = classByName.get(className.toLowerCase());
       if (className && !classDoc) {
@@ -69,7 +119,7 @@ export const importStudents = async (req, res) => {
           admissionNumber,
           firstName,
           lastName,
-          dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
+          dateOfBirth,
           gender: ["male", "female"].includes(gender) ? gender : undefined,
           class: classDoc._id,
           stream,
@@ -110,7 +160,7 @@ export const importStudents = async (req, res) => {
 };
 
 // POST /api/import/teachers — same dry-run/validate/insert pattern
-// Columns: staffId | fullName | email | phone
+// Columns (matched by header name, in any order): staffId | fullName | email | phone
 export const importTeachers = async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ message: "No file uploaded" });
@@ -118,6 +168,7 @@ export const importTeachers = async (req, res) => {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(req.file.buffer);
     const sheet = workbook.worksheets[0];
+    const { text } = buildReader(sheet);
 
     const existingStaffIds = new Set((await Teacher.find({}, "staffId")).map((t) => t.staffId));
     const existingEmails = new Set((await User.find({}, "email")).map((u) => u.email));
@@ -129,10 +180,13 @@ export const importTeachers = async (req, res) => {
     sheet.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return;
 
-      const staffId = String(row.getCell(1).value || "").trim();
-      const fullName = String(row.getCell(2).value || "").trim();
-      const email = String(row.getCell(3).value || "").trim().toLowerCase();
-      const phone = String(row.getCell(4).value || "").trim();
+      const staffId = text(row, 1, "staffId", "staffNo", "staffNumber");
+      const fullName = text(row, 2, "fullName", "name");
+      const email = text(row, 3, "email").toLowerCase();
+      const phone = text(row, 4, "phone", "phoneNumber");
+
+      // Skip completely empty rows
+      if (!staffId && !fullName && !email && !phone) return;
 
       const rowErrors = [];
       if (!staffId) rowErrors.push("Missing staff ID");
@@ -143,7 +197,7 @@ export const importTeachers = async (req, res) => {
       if (email && existingEmails.has(email)) {
         rowErrors.push(`Email already registered: ${email}`);
       }
-      seenStaffIds.add(staffId);
+      if (staffId) seenStaffIds.add(staffId);
 
       if (rowErrors.length) {
         errors.push({ row: rowNumber, staffId, errors: rowErrors });
