@@ -21,6 +21,7 @@ const termSchema = new mongoose.Schema(
     name: { type: String, required: true }, // "Term 1"
     startDate: Date,
     endDate: Date,
+    isCurrent: { type: Boolean, default: false },
   },
   { _id: true }
 );
