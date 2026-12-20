@@ -11,6 +11,7 @@ import feeRoutes from "./routes/feeRoutes.js";
 import dormRoutes from "./routes/dormRoutes.js";
 import promotionRoutes from "./routes/promotionRoutes.js";
 import teacherRoutes from "./routes/teacherRoutes.js";
+import messageRoutes from "./routes/messageRoutes.js";
 
 dotenv.config();
 
@@ -37,4 +38,6 @@ app.use("/api/fees", feeRoutes);
 app.use("/api/dorms", dormRoutes);
 app.use("/api/promotions", promotionRoutes);
 app.use("/api/teachers", teacherRoutes);
+app.use("/api/messages", messageRoutes);
+
 export default app;
