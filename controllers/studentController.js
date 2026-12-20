@@ -9,6 +9,9 @@ import Counter from "../models/Counter.js";
 import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumber.js";
 import { logAction } from "../models/AuditLog.js";
 
+// Streams may be stored as plain strings or as objects with a name field
+const streamNames = (c) => (c.streams || []).map((s) => (typeof s === "string" ? s : s.name));
+
 // Resolves gender + dorm for a new admission against the school's configured
 // admissionSettings, so the same rules apply no matter which school this
 // deployment serves (day school, all-boys, mixed boarding, etc).
@@ -90,7 +93,7 @@ export const admitStudent = async (req, res) => {
 
     const classDoc = await Class.findById(classId);
     if (!classDoc) return res.status(400).json({ message: "Invalid class" });
-    if (stream && !classDoc.streams.includes(stream)) {
+    if (stream && !streamNames(classDoc).includes(stream)) {
       return res.status(400).json({ message: `Stream "${stream}" does not exist on ${classDoc.name}` });
     }
     if (classDoc.streams.length > 0 && !stream) {
@@ -306,6 +309,9 @@ export const changeStudentClass = async (req, res) => {
   if (!newClass) return res.status(400).json({ message: "Invalid class" });
   if (newClass.streams.length > 0 && !newStream) {
     return res.status(400).json({ message: `${newClass.name} has streams — a stream must be selected` });
+  }
+  if (newStream && !streamNames(newClass).includes(newStream)) {
+    return res.status(400).json({ message: `Stream "${newStream}" does not exist on ${newClass.name}` });
   }
 
   student.class = newClassId;
