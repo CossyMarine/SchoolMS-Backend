@@ -1,8 +1,14 @@
 // routes/feeRoutes.js
 import express from "express";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
-import { generateInvoicesForClass, getStudentStatement, recordPayment, reversePayment ,getFeeSummaryByClass} from "../controllers/feeController.js";
-import { generateInvoicesForClass, getStudentStatement, recordPayment, reversePayment, getFeeSummaryByClass, getArrears } from "../controllers/feeController.js";
+import {
+  generateInvoicesForClass,
+  getStudentStatement,
+  recordPayment,
+  reversePayment,
+  getFeeSummaryByClass,
+  getArrears,
+} from "../controllers/feeController.js";
 
 const router = express.Router();
 router.use(protect);
