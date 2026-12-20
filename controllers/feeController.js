@@ -221,3 +221,52 @@ export const getFeeSummaryByClass = async (req, res) => {
 
   res.json({ summary });
 };
+// GET /api/fees/arrears?classId=&academicYear=&term=
+// Students with an outstanding balance, largest first.
+export const getArrears = async (req, res) => {
+  try {
+    const { classId, academicYear, term } = req.query;
+    const match = { balance: { $gt: 0 } };
+    if (academicYear) match.academicYear = academicYear;
+    if (term) match.term = term;
+
+    const studentMatch = { "s.status": "active" };
+    if (classId) studentMatch["s.class"] = new mongoose.Types.ObjectId(classId);
+
+    const arrears = await FeeInvoice.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: "$student",
+          balance: { $sum: "$balance" },
+          billed: { $sum: "$totalExpected" },
+          paid: { $sum: "$totalPaid" },
+        },
+      },
+      { $lookup: { from: "students", localField: "_id", foreignField: "_id", as: "s" } },
+      { $unwind: "$s" },
+      { $match: studentMatch },
+      { $lookup: { from: "classes", localField: "s.class", foreignField: "_id", as: "c" } },
+      { $unwind: { path: "$c", preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          _id: 0,
+          studentId: "$_id",
+          admissionNumber: "$s.admissionNumber",
+          name: { $concat: ["$s.firstName", " ", "$s.lastName"] },
+          className: "$c.name",
+          stream: "$s.stream",
+          balance: 1,
+          billed: 1,
+          paid: 1,
+        },
+      },
+      { $sort: { balance: -1 } },
+      { $limit: 300 },
+    ]);
+
+    res.json({ arrears });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load arrears", error: err.message });
+  }
+};
