@@ -1,4 +1,5 @@
 // controllers/studentController.js
+import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import Student from "../models/Student.js";
 import User from "../models/User.js";
@@ -6,11 +7,49 @@ import Class from "../models/Class.js";
 import School from "../models/School.js";
 import Dorm from "../models/Dorm.js";
 import Counter from "../models/Counter.js";
+import FeeInvoice from "../models/FeeInvoice.js";
+import Attendance from "../models/Attendance.js";
+import Exam from "../models/Exam.js";
+import Result from "../models/Result.js";
 import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumber.js";
+import { computeGrade } from "../utils/grading.js";
 import { logAction } from "../models/AuditLog.js";
+
+const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
+const ATT_WINDOW_DAYS = 90;
+const LIST_LIMIT = 1000;
+
+const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const r1 = (n) => Math.round(n * 10) / 10;
 
 // Streams may be stored as plain strings or as objects with a name field
 const streamNames = (c) => (c.streams || []).map((s) => (typeof s === "string" ? s : s.name));
+
+const currentAcademicYear = async () => {
+  const school = await School.getConfig();
+  return school.academicYears.find((y) => y.isCurrent)?.year || null;
+};
+
+// billed / paid / balance per student for the given academic year
+async function feeTotals(studentIds, year) {
+  const map = new Map();
+  if (!studentIds.length) return map;
+  const match = { student: { $in: studentIds } };
+  if (year) match.academicYear = year;
+  const rows = await FeeInvoice.aggregate([
+    { $match: match },
+    { $group: { _id: "$student", billed: { $sum: "$totalExpected" }, paid: { $sum: "$totalPaid" } } },
+  ]);
+  rows.forEach((r) =>
+    map.set(String(r._id), {
+      billed: r.billed,
+      paid: r.paid,
+      balance: Math.max(0, r.billed - r.paid),
+      hasInvoice: true,
+    })
+  );
+  return map;
+}
 
 // Resolves gender + dorm for a new admission against the school's configured
 // admissionSettings, so the same rules apply no matter which school this
@@ -168,29 +207,88 @@ export const admitStudent = async (req, res) => {
 };
 
 // GET /api/students?classId=&stream=&status=&search=&gender=&dormId=
+//   status: active (default) | suspended | transferred | graduated | archived | all
+// Every student comes back with `fees: { billed, paid, balance, hasInvoice }`
+// for the current academic year.
 export const listStudents = async (req, res) => {
-  const { classId, stream, status, search, gender, dormId } = req.query;
-  const filter = {};
-  if (classId) filter.class = classId;
-  if (stream) filter.stream = stream;
-  if (gender) filter.gender = gender;
-  if (dormId) filter.dorm = dormId;
-  filter.status = status || "active";
-  if (search) {
-    filter.$or = [
-      { firstName: new RegExp(search, "i") },
-      { lastName: new RegExp(search, "i") },
-      { admissionNumber: new RegExp(search, "i") },
-    ];
+  try {
+    const { classId, stream, status, search, gender, dormId } = req.query;
+    const filter = {};
+    if (classId) filter.class = classId;
+    if (stream) filter.stream = stream;
+    if (gender) filter.gender = gender;
+    if (dormId) filter.dorm = dormId;
+    if (status !== "all") filter.status = STATUSES.includes(status) ? status : "active";
+
+    // each word must match the first name, last name, admission no. or a guardian
+    const tokens = String(search || "").trim().split(/\s+/).filter(Boolean);
+    if (tokens.length) {
+      filter.$and = tokens.map((t) => {
+        const rx = new RegExp(escapeRegex(t), "i");
+        return {
+          $or: [{ firstName: rx }, { lastName: rx }, { admissionNumber: rx }, { "guardians.name": rx }],
+        };
+      });
+    }
+
+    const [students, total, year] = await Promise.all([
+      Student.find(filter)
+        .populate("class", "name level")
+        .populate("dorm", "name")
+        .sort({ lastName: 1, firstName: 1 })
+        .limit(LIST_LIMIT)
+        .lean(),
+      Student.countDocuments(filter),
+      currentAcademicYear(),
+    ]);
+
+    const fees = await feeTotals(students.map((s) => s._id), year);
+    const noFees = { billed: 0, paid: 0, balance: 0, hasInvoice: false };
+
+    res.json({
+      students: students.map((s) => ({ ...s, fees: fees.get(String(s._id)) || noFees })),
+      total,
+      academicYear: year,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load students", error: err.message });
   }
+};
 
-  const students = await Student.find(filter)
-    .populate("class", "name level")
-    .populate("dorm", "name")
-    .sort({ lastName: 1 })
-    .limit(500);
+// GET /api/students/stats — school-wide counts for the Students page KPIs
+export const getStudentStats = async (req, res) => {
+  try {
+    const year = await currentAcademicYear();
+    const [byStatus, active] = await Promise.all([
+      Student.aggregate([{ $group: { _id: "$status", n: { $sum: 1 } } }]),
+      Student.find({ status: "active" }).select("_id").lean(),
+    ]);
+    const counts = Object.fromEntries(byStatus.map((r) => [r._id, r.n]));
+    const fees = await feeTotals(active.map((s) => s._id), year);
 
-  res.json({ students });
+    let owing = 0, cleared = 0, noInvoice = 0, arrears = 0;
+    for (const s of active) {
+      const f = fees.get(String(s._id));
+      if (!f) noInvoice++;
+      else if (f.balance > 0) { owing++; arrears += f.balance; }
+      else cleared++;
+    }
+
+    res.json({
+      active: counts.active || 0,
+      suspended: counts.suspended || 0,
+      transferred: counts.transferred || 0,
+      graduated: counts.graduated || 0,
+      archived: counts.archived || 0,
+      owing,
+      cleared,
+      noInvoice,
+      arrears,
+      academicYear: year,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load student stats", error: err.message });
+  }
 };
 
 // GET /api/students/:id
@@ -200,6 +298,102 @@ export const getStudent = async (req, res) => {
     .populate("dorm", "name genderRestriction");
   if (!student) return res.status(404).json({ message: "Student not found" });
   res.json({ student });
+};
+
+// GET /api/students/:id/profile — everything the admin "view student" modal shows
+export const getStudentProfile = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) return res.status(400).json({ message: "Invalid student" });
+
+    const student = await Student.findById(id)
+      .populate("class", "name level streams")
+      .populate("dorm", "name genderRestriction")
+      .populate("classHistory.class", "name")
+      .lean();
+    if (!student) return res.status(404).json({ message: "Student not found" });
+
+    const school = await School.getConfig();
+    const year = school.academicYears.find((y) => y.isCurrent)?.year || null;
+    const since = new Date(Date.now() - ATT_WINDOW_DAYS * 864e5);
+
+    const [invoices, attRows, approvedExams] = await Promise.all([
+      FeeInvoice.find({ student: student._id })
+        .sort({ academicYear: -1, term: 1 })
+        .select("academicYear term totalExpected totalPaid balance status")
+        .lean(),
+      Attendance.aggregate([
+        { $match: { "records.student": student._id, date: { $gte: since } } },
+        { $unwind: "$records" },
+        { $match: { "records.student": student._id } },
+        {
+          $group: {
+            _id: null,
+            days: { $sum: 1 },
+            present: { $sum: { $cond: [{ $in: ["$records.status", ["present", "late"]] }, 1, 0] } },
+          },
+        },
+      ]),
+      Exam.find({ status: "approved" }).select("name term academicYear").sort({ createdAt: -1 }).lean(),
+    ]);
+
+    // fees — current year headline + full invoice list
+    const yearInvoices = year ? invoices.filter((i) => i.academicYear === year) : invoices;
+    const billed = yearInvoices.reduce((a, i) => a + (i.totalExpected || 0), 0);
+    const paid = yearInvoices.reduce((a, i) => a + (i.totalPaid || 0), 0);
+
+    // attendance
+    const att = attRows[0];
+
+    // academics — only approved exams count
+    const examIds = approvedExams.map((e) => e._id);
+    const perExam = examIds.length
+      ? await Result.aggregate([
+          { $match: { student: student._id, exam: { $in: examIds } } },
+          { $group: { _id: "$exam", mean: { $avg: "$totalPercentage" }, subjects: { $sum: 1 } } },
+        ])
+      : [];
+    const examBy = new Map(approvedExams.map((e) => [String(e._id), e]));
+    const exams = perExam
+      .map((r) => ({
+        id: String(r._id),
+        name: examBy.get(String(r._id))?.name,
+        term: examBy.get(String(r._id))?.term,
+        academicYear: examBy.get(String(r._id))?.academicYear,
+        mean: r1(r.mean),
+        grade: computeGrade(r.mean, school.gradingSystem),
+        subjects: r.subjects,
+      }))
+      .sort((a, b) => approvedExams.findIndex((e) => String(e._id) === a.id) - approvedExams.findIndex((e) => String(e._id) === b.id));
+
+    const resultCount = perExam.reduce((a, r) => a + r.subjects, 0);
+    const overall = resultCount ? perExam.reduce((a, r) => a + r.mean * r.subjects, 0) / resultCount : null;
+
+    res.json({
+      student,
+      fees: {
+        academicYear: year,
+        billed,
+        paid,
+        balance: Math.max(0, billed - paid),
+        hasInvoice: yearInvoices.length > 0,
+        invoices,
+      },
+      attendance: {
+        windowDays: ATT_WINDOW_DAYS,
+        days: att?.days || 0,
+        present: att?.present || 0,
+        pct: att?.days ? Math.round((att.present / att.days) * 100) : null,
+      },
+      academics: {
+        mean: overall === null ? null : r1(overall),
+        grade: overall === null ? null : computeGrade(overall, school.gradingSystem),
+        exams,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load student profile", error: err.message });
+  }
 };
 
 // PATCH /api/students/:id — core fields, dorm re-assignment, display role
@@ -336,26 +530,28 @@ export const changeStudentClass = async (req, res) => {
   res.json({ student });
 };
 
-// PATCH /api/students/:id/archive  { status: "transferred"|"graduated"|"suspended"|"archived" }
+// PATCH /api/students/:id/archive  { status: "active"|"transferred"|"graduated"|"suspended"|"archived" }
 export const archiveStudent = async (req, res) => {
-  const { status } = req.body;
-  const student = await Student.findByIdAndUpdate(
-    req.params.id,
-    { status },
-    { new: true }
-  );
-  if (!student) return res.status(404).json({ message: "Student not found" });
+  try {
+    const { status } = req.body;
+    if (!STATUSES.includes(status)) return res.status(400).json({ message: "Invalid status" });
 
-  await logAction({
-    actor: req.user,
-    action: "STUDENT_ARCHIVED",
-    targetType: "Student",
-    targetId: student._id,
-    details: { status },
-    req,
-  });
+    const student = await Student.findByIdAndUpdate(req.params.id, { status }, { new: true });
+    if (!student) return res.status(404).json({ message: "Student not found" });
 
-  res.json({ student });
+    await logAction({
+      actor: req.user,
+      action: "STUDENT_ARCHIVED",
+      targetType: "Student",
+      targetId: student._id,
+      details: { status },
+      req,
+    });
+
+    res.json({ student });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to update status", error: err.message });
+  }
 };
 
 // GET /api/students/me — student sees own record, parent sees linked children
