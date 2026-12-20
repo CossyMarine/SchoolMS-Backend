@@ -6,6 +6,8 @@ import {
   admitStudent,
   listStudents,
   getStudent,
+  getStudentProfile,
+  getStudentStats,
   updateStudent,
   updateGuardians,
   changeStudentClass,
@@ -23,8 +25,10 @@ router.use(protect);
 
 router.get("/next-admission-number", checkPermission("admissions"), previewNextAdmissionNumber);
 router.get("/me", getMyStudentRecords); // student/parent self-service — no admin permission required
+router.get("/stats", checkPermission("admissions"), getStudentStats);
 
 router.get("/", checkPermission("admissions"), listStudents);
+router.get("/:id/profile", checkPermission("admissions"), getStudentProfile);
 router.get("/:id", checkPermission("admissions"), getStudent);
 router.post("/", checkPermission("admissions"), admitStudent);
 router.patch("/:id", checkPermission("admissions"), updateStudent);
