@@ -5,14 +5,43 @@ import { resolveRecipients } from "../utils/resolveRecipients.js";
 import { bulkSend } from "../utils/bulkSend.js";
 import { logAction } from "../models/AuditLog.js";
 
+const validateFilter = (filter) => {
+  if (!filter?.audience) return "An audience is required";
+  if (filter.audience === "class" && !filter.classId) {
+    return "Select a class for a class-wide message";
+  }
+  return null;
+};
+
+// POST /api/messages/preview  { filter } — how many people would receive this, before sending
+export const previewRecipients = async (req, res) => {
+  try {
+    const { filter } = req.body;
+    const problem = validateFilter(filter);
+    if (problem) return res.status(400).json({ message: problem });
+
+    const recipients = await resolveRecipients(filter);
+    res.json({
+      total: recipients.length,
+      withPhone: recipients.filter((r) => r.phone).length,
+      withEmail: recipients.filter((r) => r.email).length,
+      withAccount: recipients.filter((r) => r.userId).length,
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to preview recipients", error: err.message });
+  }
+};
+
 // POST /api/messages/send
 // body: { title, body, channels: ["sms","email","in-app"], filter: {...} }
 export const sendMessage = async (req, res) => {
   try {
     const { title, body, channels, filter } = req.body;
-    if (!body || !channels?.length || !filter?.audience) {
-      return res.status(400).json({ message: "Message body, at least one channel, and an audience filter are required" });
+    if (!body?.trim() || !channels?.length) {
+      return res.status(400).json({ message: "A message and at least one channel are required" });
     }
+    const filterProblem = validateFilter(filter);
+    if (filterProblem) return res.status(400).json({ message: filterProblem });
 
     const recipients = await resolveRecipients(filter);
     if (!recipients.length) {
