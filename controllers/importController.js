@@ -6,6 +6,9 @@ import Teacher from "../models/Teacher.js";
 import User from "../models/User.js";
 import Class from "../models/Class.js";
 
+// Streams may be stored as plain strings or as objects with a name field
+const streamNames = (c) => (c.streams || []).map((s) => (typeof s === "string" ? s : s.name));
+
 // Reads a cell as plain text. ExcelJS returns objects (not strings) for
 // hyperlinks, rich text, and formulas, so String(value) would give "[object Object]".
 const cellText = (c) => {
@@ -108,7 +111,7 @@ export const importStudents = async (req, res) => {
       if (className && !classDoc) {
         rowErrors.push(`Invalid class: "${className}" does not exist — create it first`);
       }
-      if (classDoc && stream && !classDoc.streams.includes(stream)) {
+      if (classDoc && stream && !streamNames(classDoc).includes(stream)) {
         rowErrors.push(`Invalid stream "${stream}" for class "${className}"`);
       }
 
