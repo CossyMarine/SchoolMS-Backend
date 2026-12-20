@@ -2,7 +2,7 @@
 import express from "express";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import {
-  sendMessage, getMessageHistory,
+  sendMessage, previewRecipients, getMessageHistory,
   getMyNotifications, markNotificationRead, markAllNotificationsRead,
 } from "../controllers/messageController.js";
 
@@ -15,5 +15,6 @@ router.get("/history", authorize("admin", "moderator"), checkPermission("messagi
 router.get("/notifications", getMyNotifications);
 router.patch("/notifications/:id/read", markNotificationRead);
 router.patch("/notifications/read-all", markAllNotificationsRead);
+router.post("/preview", authorize("admin", "teacher", "moderator"), checkPermission("messaging"), previewRecipients);
 
 export default router;
