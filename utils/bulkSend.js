@@ -2,7 +2,7 @@
 import axios from "axios";
 import { Resend } from "resend";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const OPENSMS_BASE = "https://opensms.co.ke/api/v3";
 const smsClient = axios.create({
   baseURL: OPENSMS_BASE,
@@ -19,6 +19,7 @@ export async function sendWhatsapp({ to, message }) {
 }
 
 export async function sendEmail({ to, subject, body }) {
+  if (!resend) throw new Error("RESEND_API_KEY is not configured");
   return resend.emails.send({
     from: `${process.env.SCHOOL_NAME || "School"} <noreply@yourdomain.com>`,
     to,
