@@ -12,6 +12,10 @@ import dormRoutes from "./routes/dormRoutes.js";
 import promotionRoutes from "./routes/promotionRoutes.js";
 import teacherRoutes from "./routes/teacherRoutes.js";
 import messageRoutes from "./routes/messageRoutes.js";
+import attendanceRoutes from "./routes/attendanceRoutes.js";
+import examRoutes from "./routes/examRoutes.js";
+import libraryRoutes from "./routes/libraryRoutes.js";
+import adminRoutes from "./routes/adminRoutes.js";
 
 dotenv.config();
 
@@ -32,12 +36,16 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
-app.use("/api", academicRoutes);        // /api/classes, /api/subjects, /api/school-config
+app.use("/api", academicRoutes); // /api/classes, /api/subjects, /api/school-config
 app.use("/api/students", studentRoutes);
 app.use("/api/fees", feeRoutes);
 app.use("/api/dorms", dormRoutes);
 app.use("/api/promotions", promotionRoutes);
 app.use("/api/teachers", teacherRoutes);
 app.use("/api/messages", messageRoutes);
+app.use("/api/attendance", attendanceRoutes);
+app.use("/api/exams", examRoutes);
+app.use("/api/library", libraryRoutes);
+app.use("/api/admin", adminRoutes);
 
 export default app;
