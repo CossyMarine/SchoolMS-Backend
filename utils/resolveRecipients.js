@@ -4,7 +4,7 @@ import Student from "../models/Student.js";
 import User from "../models/User.js";
 import FeeInvoice from "../models/FeeInvoice.js";
 
-export async function resolveRecipients(filter) {
+async function resolveRaw(filter) {
   const { audience, classId, stream, feeBalanceMin, feeBalanceMax, userIds } = filter;
 
   if (audience === "individual") {
@@ -68,4 +68,16 @@ export async function resolveRecipients(filter) {
 
 function toRecipient(user) {
   return { userId: user._id, phone: user.phone, email: user.email, fullName: user.fullName };
+}
+
+// One person once, however many children they have; drop anyone we can't reach at all.
+export async function resolveRecipients(filter) {
+  const raw = await resolveRaw(filter);
+  const seen = new Set();
+  return raw.filter((r) => {
+    const key = r.userId ? `u:${r.userId}` : r.phone ? `p:${r.phone}` : r.email ? `e:${r.email}` : null;
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
