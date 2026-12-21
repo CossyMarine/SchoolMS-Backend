@@ -326,42 +326,8 @@ export const deleteFeeType = async (req, res) => {
 
 /* ---------------- ACTIVITY LOG ---------------- */
 
-// GET /api/settings/audit-logs?q=&hideLogins=1&page=&limit=
-// "details" is deliberately not returned — it can hold phone numbers etc.
-export const listAuditLogs = async (req, res) => {
-  try {
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 25));
-
-    const filter = {};
-    if (req.query.hideLogins === "1") filter.action = { $ne: "USER_LOGIN" };
-    if (req.query.q?.trim()) {
-      const rx = new RegExp(escapeRegex(req.query.q.trim()), "i");
-      filter.$or = [{ actorName: rx }, { action: rx }, { targetType: rx }];
-    }
-
-    const [logs, total] = await Promise.all([
-      AuditLog.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
-      AuditLog.countDocuments(filter),
-    ]);
-
-    res.json({
-      logs: logs.map((l) => ({
-        id: l._id,
-        action: l.action,
-        actorName: l.actorName,
-        targetType: l.targetType,
-        ip: l.ipAddress,
-        at: l.createdAt,
-      })),
-      total,
-      page,
-      pages: Math.max(1, Math.ceil(total / limit)),
-    });
-  } catch (err) {
-    fail(res, "Failed to load activity log", err);
-  }
-};
+// GET /api/settings/audit-logs — lives in auditController.js
+export { listAuditLogs } from "./auditController.js";
 
 /* ---------------- OWN ACCOUNT ---------------- */
 
