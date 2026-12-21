@@ -39,6 +39,14 @@ const feeSchema = new Schema(
     components: [{ name: { type: String, required: true, trim: true, maxlength: 40 }, amount: money(), _id: false }],
 
     classes: [{ type: Schema.Types.ObjectId, ref: "Class" }], // [] = every class
+    // rule for who is billed (see utils/audience.js); applies to future students too
+    audience: {
+      mode: { type: String, enum: ["all", "except", "only"], default: "all" },
+      classes: [{ type: Schema.Types.ObjectId, ref: "Class" }],
+      students: [{ type: Schema.Types.ObjectId, ref: "Student" }],
+      boarding: { type: String, enum: ["", "boarder", "day"], default: "" },
+      sponsorship: [String],
+    },
     optional: { type: Boolean, default: false }, // extras only: charged only to students who opted in
     isDefault: { type: Boolean, default: true }, // true = keeps billing every year, survives rollover
     academicYear: String, // set only when isDefault is false
