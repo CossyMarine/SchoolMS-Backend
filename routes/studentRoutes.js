@@ -17,6 +17,7 @@ import {
 } from "../controllers/studentController.js";
 import { importStudents, importTeachers } from "../controllers/importController.js";
 import { getStudentSubjects, addStudentElective, removeStudentElective } from "../controllers/subjectAssignmentController.js";
+import { getClassRoster } from "../controllers/rosterController.js";
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -26,6 +27,7 @@ router.use(protect);
 router.get("/next-admission-number", checkPermission("admissions"), previewNextAdmissionNumber);
 router.get("/me", getMyStudentRecords); // student/parent self-service — no admin permission required
 router.get("/stats", checkPermission("admissions"), getStudentStats);
+router.get("/roster", authorize("admin", "teacher"), getClassRoster); // keep above /:id
 
 router.get("/", checkPermission("admissions"), listStudents);
 router.get("/:id/profile", checkPermission("admissions"), getStudentProfile);
