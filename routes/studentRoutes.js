@@ -8,13 +8,28 @@ import {
   getMyStudentRecords, previewNextAdmissionNumber,
 } from "../controllers/studentController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
-import { importStudents, importTeachers } from "../controllers/importController.js";
+import {
+  validateStudentImport, commitStudentImport, downloadStudentTemplate, importTeachers,
+} from "../controllers/importController.js";
+import { exportStudents } from "../controllers/studentExportController.js";
 import { getStudentSubjects, addStudentElective, removeStudentElective } from "../controllers/subjectAssignmentController.js";
 import { getClassRoster } from "../controllers/rosterController.js";
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage() });
 const admissions = checkPermission("admissions");
+const staff = [authorize("admin", "moderator"), admissions];
+
+// 5 MB cap, spreadsheets only — with a readable error instead of a raw multer crash
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => cb(null, /\.(xlsx|csv)$/i.test(file.originalname)),
+});
+const uploadFile = (req, res, next) =>
+  upload.single("file")(req, res, (err) => {
+    if (!err) return next();
+    res.status(400).json({ message: err.code === "LIMIT_FILE_SIZE" ? "File is larger than 5 MB" : err.message });
+  });
 
 router.use(protect);
 
@@ -22,6 +37,13 @@ router.get("/next-admission-number", admissions, previewNextAdmissionNumber);
 router.get("/me", getMyStudentRecords);
 router.get("/stats", admissions, getStudentStats);
 router.get("/roster", authorize("admin", "teacher"), getClassRoster); // keep above /:id
+
+// import / export — keep above /:id
+router.get("/export", ...staff, exportStudents);
+router.get("/import/template", ...staff, downloadStudentTemplate);
+router.post("/import/validate", ...staff, uploadFile, validateStudentImport);
+router.post("/import/commit", ...staff, commitStudentImport);
+router.post("/import/teachers", authorize("admin"), upload.single("file"), importTeachers);
 
 router.get("/", admissions, listStudents);
 router.get("/:id/insights", getStudentInsights); // ownership checked in the controller
@@ -36,8 +58,5 @@ router.patch("/:id/archive", admissions, archiveStudent);
 router.get("/:id/subjects", admissions, getStudentSubjects);
 router.post("/:id/electives", admissions, addStudentElective);
 router.delete("/:id/electives/:subjectId", admissions, removeStudentElective);
-
-router.post("/import", authorize("admin", "moderator"), admissions, upload.single("file"), importStudents);
-router.post("/import/teachers", authorize("admin"), upload.single("file"), importTeachers);
 
 export default router;
