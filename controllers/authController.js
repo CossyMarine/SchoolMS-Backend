@@ -2,32 +2,49 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import User from "../models/User.js";
+import Student from "../models/Student.js";
+import Teacher from "../models/Teacher.js";
 import { logAction } from "../models/AuditLog.js";
 
 const signToken = (userId) =>
   jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: "7d" });
 
-// Updated cookie configuration to support cross-site setups (e.g., separate frontend/backend domains)
 const cookieOptions = {
   httpOnly: true,
-  secure: true, // Must be true when sameSite is "none"
+  secure: true,
   sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
 
-// POST /api/auth/login — single login for every role
+// email or phone first, then admission number, then staff ID
+export const findUserByIdentifier = async (identifier, select = "") => {
+  const value = String(identifier || "").trim();
+  if (!value) return null;
+
+  const direct = await User.findOne({
+    $or: [{ email: value.toLowerCase() }, { phone: value }],
+  }).select(select);
+  if (direct) return direct;
+
+  const student = await Student.findOne({ admissionNumber: value }).select("user").lean();
+  if (student?.user) return User.findById(student.user).select(select);
+
+  const teacher = await Teacher.findOne({ staffId: value }).select("user").lean();
+  if (teacher?.user) return User.findById(teacher.user).select(select);
+
+  return null;
+};
+
+// POST /api/auth/login
 export const login = async (req, res) => {
   try {
-    const { identifier, password } = req.body; // identifier = email, phone, or admission/staff number
+    const { identifier, password } = req.body;
     if (!identifier || !password) {
       return res.status(400).json({ message: "Credentials required" });
     }
 
-    const user = await User.findOne({
-      $or: [{ email: identifier.toLowerCase() }, { phone: identifier }],
-    }).select("+password");
-
-    if (!user || !(await bcrypt.compare(password, user.password))) {
+    const user = await findUserByIdentifier(identifier, "+password");
+    if (!user || !(await bcrypt.compare(String(password), user.password))) {
       return res.status(401).json({ message: "Invalid credentials" });
     }
     if (!user.isActive) {
@@ -37,16 +54,8 @@ export const login = async (req, res) => {
     user.lastLoginAt = new Date();
     await user.save();
 
-    const token = signToken(user._id);
-    res.cookie("token", token, cookieOptions);
-
-    await logAction({
-      actor: user,
-      action: "USER_LOGIN",
-      targetType: "User",
-      targetId: user._id,
-      req,
-    });
+    res.cookie("token", signToken(user._id), cookieOptions);
+    await logAction({ actor: user, action: "USER_LOGIN", targetType: "User", targetId: user._id, req });
 
     const { password: _pw, ...safeUser } = user.toObject();
     res.json({ user: safeUser });
