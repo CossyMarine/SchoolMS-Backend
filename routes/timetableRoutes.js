@@ -1,0 +1,16 @@
+// routes/timetableRoutes.js
+import express from "express";
+import { protect, authorize } from "../Middlewares/auth.js";
+import {
+  getClassTimetable, getMyTimetable, getStudentTimetable, saveSlot,
+} from "../controllers/timetableController.js";
+
+const router = express.Router();
+router.use(protect);
+
+router.get("/", authorize("admin", "moderator", "teacher"), getClassTimetable);
+router.get("/mine", authorize("teacher"), getMyTimetable);
+router.get("/student/:studentId", getStudentTimetable);
+router.put("/", authorize("admin"), saveSlot);
+
+export default router;
