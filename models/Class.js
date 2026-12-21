@@ -15,6 +15,7 @@ const classSchema = new mongoose.Schema(
     level: { type: String, enum: ["primary", "jss", "secondary"], required: true },
     streams: [streamSchema], // [] = no streaming, whole class is one group
     capacity: { type: Number, default: null }, // used only when streams is empty
+    room: { type: String, trim: true, default: "" }, // "Block B, Room 12"
 
     // Class teachers live on Teacher.classTeacherOf (single source of truth) —
     // this model never stores a teacher reference directly.
