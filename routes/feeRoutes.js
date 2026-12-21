@@ -19,6 +19,8 @@ import {
   importFees, importOverrides, importOpeningBalances, getRoster,
 } from "../controllers/feeStructureController.js";
 
+import { recordBursary } from "../controllers/bursaryController.js";
+
 const router = express.Router();
 router.use(protect);
 
@@ -67,6 +69,7 @@ router.get("/roster", checkPermission("fees"), getRoster);
 
 router.get("/payments", checkPermission("fees"), listPayments);
 router.post("/payments", ...feesAdmin, recordPayment);
+router.post("/bursaries", ...feesAdmin, recordBursary);
 router.post("/payments/import", ...feesAdmin, importPayments);
 router.post("/payments/:id/reverse", authorize("admin"), reversePayment);
 
