@@ -3,31 +3,22 @@ import express from "express";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import Student from "../models/Student.js";
 import {
-  generateInvoicesForClass,
-  getStudentStatement,
-  recordPayment,
-  reversePayment,
-  getFeeSummaryByClass,
-  getArrears,
+  generateInvoicesForClass, getStudentStatement, recordPayment, reversePayment,
+  getFeeSummaryByClass, getArrears,
 } from "../controllers/feeController.js";
 import {
-  getRoster,
-  listPayments,
-  listSponsors,
-  createSponsor,
-  assignSponsorship,
-  removeSponsorship,
-  recordSponsorPayment,
-  importPayments,
-  sendFeeReminders,
+  getRoster, listPayments, listSponsors, createSponsor, assignSponsorship,
+  removeSponsorship, recordSponsorPayment, importPayments, sendFeeReminders,
 } from "../controllers/feeAdminController.js";
+import {
+  listAdjustments, requestAdjustment, reviewAdjustment, getLedgerChain,
+} from "../controllers/adjustmentController.js";
 
 const router = express.Router();
 router.use(protect);
 
 const feesAdmin = [authorize("admin", "moderator"), checkPermission("fees")];
 
-// Staff with fees access, or the student / parent who owns the record
 const canViewStatement = async (req, res, next) => {
   const u = req.user;
   if (u.role === "admin" || (u.role === "moderator" && u.permissions?.fees)) return next();
@@ -50,7 +41,7 @@ router.get("/roster", checkPermission("fees"), getRoster);
 router.get("/payments", checkPermission("fees"), listPayments);
 router.post("/payments", ...feesAdmin, recordPayment);
 router.post("/payments/import", ...feesAdmin, importPayments);
-router.post("/payments/:id/reverse", authorize("admin"), reversePayment); // admin-only, deliberately not moderator-delegable
+router.post("/payments/:id/reverse", authorize("admin"), reversePayment);
 
 router.get("/sponsors", checkPermission("fees"), listSponsors);
 router.post("/sponsors", ...feesAdmin, createSponsor);
@@ -59,5 +50,10 @@ router.put("/sponsorship/:studentId", ...feesAdmin, assignSponsorship);
 router.delete("/sponsorship/:studentId", ...feesAdmin, removeSponsorship);
 
 router.post("/reminders", ...feesAdmin, sendFeeReminders);
+
+router.get("/adjustments", ...feesAdmin, listAdjustments);
+router.post("/adjustments", ...feesAdmin, requestAdjustment);
+router.patch("/adjustments/:id", ...feesAdmin, reviewAdjustment);
+router.get("/ledger-chain", ...feesAdmin, getLedgerChain);
 
 export default router;
