@@ -7,7 +7,7 @@ import {
   updateStudent, updateGuardians, changeStudentClass, archiveStudent,
   getMyStudentRecords, previewNextAdmissionNumber,
 } from "../controllers/studentController.js";
-import { getStudentLogin, saveStudentLogin, setStudentLoginStatus } from "../controllers/studentAccountController.js";
+import { getStudentInsights } from "../controllers/insightsController.js";
 import { importStudents, importTeachers } from "../controllers/importController.js";
 import { getStudentSubjects, addStudentElective, removeStudentElective } from "../controllers/subjectAssignmentController.js";
 import { getClassRoster } from "../controllers/rosterController.js";
@@ -24,10 +24,8 @@ router.get("/stats", admissions, getStudentStats);
 router.get("/roster", authorize("admin", "teacher"), getClassRoster); // keep above /:id
 
 router.get("/", admissions, listStudents);
+router.get("/:id/insights", getStudentInsights); // ownership checked in the controller
 router.get("/:id/profile", admissions, getStudentProfile);
-router.get("/:id/login", admissions, getStudentLogin);
-router.post("/:id/login", admissions, saveStudentLogin);
-router.patch("/:id/login", admissions, setStudentLoginStatus);
 router.get("/:id", admissions, getStudent);
 router.post("/", admissions, admitStudent);
 router.patch("/:id", admissions, updateStudent);
