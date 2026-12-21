@@ -3,11 +3,12 @@ import express from "express";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import { requireSubjectAssignment } from "../Middlewares/teacherScope.js";
 import {
-  createExam, listExams, updateExam, deleteExam, getMyTeachingAssignments,
+  createExam, listExams, updateExam, deleteExam,
   enterResults, approveExam, getExamSummary,
   getStudentReportCard, getClassResults, getClassPerformanceSummary,
 } from "../controllers/examController.js";
 import { listClassRemarks, saveRemarks, getStudentRemark } from "../controllers/remarkController.js";
+import { getMyAssignments } from "../controllers/rosterController.js";
 
 const router = express.Router();
 router.use(protect);
@@ -15,7 +16,7 @@ router.use(protect);
 const examAdmin = [authorize("admin", "moderator"), checkPermission("results")];
 
 router.get("/", listExams);
-router.get("/my-assignments", authorize("teacher"), getMyTeachingAssignments);
+router.get("/my-assignments", authorize("teacher"), getMyAssignments);
 router.get("/performance/summary", getClassPerformanceSummary); // keep above the /:examId routes
 
 router.post("/", ...examAdmin, createExam);
