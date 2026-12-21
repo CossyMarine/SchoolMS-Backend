@@ -1,10 +1,11 @@
 // models/Payment.js
 import mongoose from "mongoose";
+import { appendBlock } from "./LedgerBlock.js";
 
 const allocationSchema = new mongoose.Schema(
   {
     invoice: { type: mongoose.Schema.Types.ObjectId, ref: "FeeInvoice", required: true },
-    lineItemId: { type: mongoose.Schema.Types.ObjectId }, // which line item within the invoice, if specific
+    lineItemId: { type: mongoose.Schema.Types.ObjectId },
     amount: { type: Number, required: true },
   },
   { _id: false }
@@ -16,14 +17,11 @@ const paymentSchema = new mongoose.Schema(
     student: { type: mongoose.Schema.Types.ObjectId, ref: "Student", required: true },
     amount: { type: Number, required: true },
     method: { type: String, enum: ["mpesa", "cash", "bank", "cheque", "other", "sponsor"], required: true },
-    reference: String, // M-Pesa code, cheque number, EFT ref, etc.
-    sponsor: { type: mongoose.Schema.Types.ObjectId, ref: "Sponsor" }, // set when method === "sponsor"
-    paymentDate: { type: Date, default: Date.now }, // when the money was received (can be back-dated)
-
-    allocations: [allocationSchema], // how this payment was spread across invoices/line items
-
+    reference: String,
+    sponsor: { type: mongoose.Schema.Types.ObjectId, ref: "Sponsor" },
+    paymentDate: { type: Date, default: Date.now },
+    allocations: [allocationSchema],
     recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-
     status: { type: String, enum: ["completed", "reversed"], default: "completed" },
     reversal: {
       reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
@@ -36,5 +34,14 @@ const paymentSchema = new mongoose.Schema(
 
 paymentSchema.index({ student: 1, createdAt: -1 });
 paymentSchema.index({ paymentDate: -1 });
+
+// every payment and reversal goes onto the chain
+paymentSchema.post("save", async function (doc) {
+  await appendBlock({
+    action: doc.status === "reversed" ? "PAYMENT_REVERSED" : "PAYMENT_RECORDED",
+    payload: { paymentId: String(doc._id), receipt: doc.receiptNumber, amount: doc.amount },
+    session: doc.$session(),
+  });
+});
 
 export default mongoose.model("Payment", paymentSchema);
