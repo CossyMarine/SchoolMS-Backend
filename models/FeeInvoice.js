@@ -3,10 +3,13 @@ import mongoose from "mongoose";
 
 const lineItemSchema = new mongoose.Schema(
   {
-    feeTypeId: { type: mongoose.Schema.Types.ObjectId, required: true }, // ref into School.feeTypes
-    name: { type: String, required: true }, // snapshot at invoice time — survives fee type renames
+    feeTypeId: { type: mongoose.Schema.Types.ObjectId, required: true }, // FeeStructure._id (older lines: School.feeTypes._id)
+    name: { type: String, required: true }, // snapshot at billing time — survives renames
+    kind: { type: String, enum: ["fee", "extra", "arrears"], default: "fee" },
     amountExpected: { type: Number, required: true },
     amountPaid: { type: Number, default: 0 },
+    // snapshot of the fee's breakdown for this term, e.g. Tuition 9,000 + Meals 3,000
+    components: [{ name: String, amount: Number, _id: false }],
   },
   { _id: true }
 );
@@ -28,6 +31,8 @@ const feeInvoiceSchema = new mongoose.Schema(
 );
 
 feeInvoiceSchema.index({ student: 1, academicYear: 1, term: 1 }, { unique: true });
+feeInvoiceSchema.index({ academicYear: 1, term: 1 });
+feeInvoiceSchema.index({ "lineItems.feeTypeId": 1 });
 
 feeInvoiceSchema.methods.recalculate = function () {
   this.totalExpected = this.lineItems.reduce((sum, li) => sum + li.amountExpected, 0);
