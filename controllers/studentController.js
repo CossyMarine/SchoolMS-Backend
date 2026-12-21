@@ -14,6 +14,7 @@ import Result from "../models/Result.js";
 import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumber.js";
 import { computeGrade } from "../utils/grading.js";
 import { logAction } from "../models/AuditLog.js";
+import { billNewStudents } from "./feeStructureController.js";
 
 const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
 const ATT_WINDOW_DAYS = 90;
@@ -199,7 +200,9 @@ export const admitStudent = async (req, res) => {
       req,
     });
 
-    res.status(201).json({ student });
+    const billing = await billNewStudents([student._id], req);
+
+    res.status(201).json({ student, billing });
   } catch (err) {
     const status = err.status || 500;
     res.status(status).json({ message: err.message || "Admission failed", error: err.error });
