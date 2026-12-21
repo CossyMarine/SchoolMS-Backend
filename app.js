@@ -18,6 +18,7 @@ import examRoutes from "./routes/examRoutes.js";
 import libraryRoutes from "./routes/libraryRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
+import noticeRoutes from "./routes/noticeRoutes.js";
 
 dotenv.config();
 
@@ -51,5 +52,6 @@ app.use("/api/exams", examRoutes);
 app.use("/api/library", libraryRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/settings", settingsRoutes);
+app.use("/api/notices", noticeRoutes);
 
 export default app;
