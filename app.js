@@ -19,6 +19,7 @@ import libraryRoutes from "./routes/libraryRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import noticeRoutes from "./routes/noticeRoutes.js";
+import timetableRoutes from "./routes/timetableRoutes.js";
 
 dotenv.config();
 
@@ -40,7 +41,7 @@ app.get("/", (req, res) => {
 
 app.use("/api/public", publicRoutes);
 app.use("/api/auth", authRoutes);
-app.use("/api", academicRoutes); // /api/classes, /api/subjects, /api/school-config
+app.use("/api", academicRoutes);
 app.use("/api/students", studentRoutes);
 app.use("/api/fees", feeRoutes);
 app.use("/api/dorms", dormRoutes);
@@ -53,5 +54,6 @@ app.use("/api/library", libraryRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/notices", noticeRoutes);
+app.use("/api/timetable", timetableRoutes);
 
 export default app;
