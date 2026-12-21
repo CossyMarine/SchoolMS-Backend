@@ -21,6 +21,8 @@ import {
 
 import { recordBursary } from "../controllers/bursaryController.js";
 
+import { listFeeAuditLogs } from "../controllers/auditController.js";
+
 const router = express.Router();
 router.use(protect);
 
@@ -65,6 +67,7 @@ router.post("/billing/run", adminOnly, runBillingNow);
 router.get("/student/:studentId", canViewStatement, getStudentStatement);
 router.get("/summary-by-class", checkPermission("fees"), getFeeSummaryByClass);
 router.get("/arrears", checkPermission("fees"), getArrears);
+router.get("/audit-logs", checkPermission("fees"), listFeeAuditLogs);
 router.get("/roster", checkPermission("fees"), getRoster);
 
 router.get("/payments", checkPermission("fees"), listPayments);
