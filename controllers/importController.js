@@ -17,6 +17,7 @@ import School from "../models/School.js";
 import Counter from "../models/Counter.js";
 import { formatAdmission } from "../utils/admissionNumber.js";
 import { logAction } from "../models/AuditLog.js";
+import { billNewStudents } from "./feeStructureController.js";
 import { FIELDS, FIELD_KEYS, clean, norm, fieldForHeader, dobFromCell, validateStudentRows } from "../utils/studentImportRules.js";
 
 const MAX_ROWS = 2000;
@@ -277,7 +278,11 @@ export const commitStudentImport = async (req, res) => {
       req,
     });
 
+    const newIds = await Student.find({ admissionNumber: { $in: docs.map((d) => d.admissionNumber) } }).distinct("_id");
+    const billing = await billNewStudents(newIds, req);
+
     res.status(201).json({
+      billing,
       message: `Imported ${docs.length} student${docs.length === 1 ? "" : "s"}`,
       imported: docs.length,
       skipped: bad.length,
