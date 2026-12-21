@@ -7,6 +7,7 @@ import {
   addFeeType, updateFeeType, deleteFeeType,
   listAuditLogs, changePassword,
 } from "../controllers/settingsController.js";
+import { addAnnouncement, deleteAnnouncement } from "../controllers/announcementController.js";
 
 const router = express.Router();
 router.use(protect, authorize("admin"));
@@ -22,6 +23,9 @@ router.delete("/years/:yearId", deleteYear);
 router.post("/fee-types", addFeeType);
 router.patch("/fee-types/:id", updateFeeType);
 router.delete("/fee-types/:id", deleteFeeType);
+
+router.post("/announcements", addAnnouncement);
+router.delete("/announcements/:id", deleteAnnouncement);
 
 router.get("/audit-logs", listAuditLogs);
 router.patch("/account/password", changePassword);
