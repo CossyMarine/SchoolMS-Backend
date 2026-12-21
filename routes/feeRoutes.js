@@ -1,23 +1,35 @@
 // routes/feeRoutes.js
 import express from "express";
+import mongoose from "mongoose";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import Student from "../models/Student.js";
 import {
-  generateInvoicesForClass, getStudentStatement, recordPayment, reversePayment,
-  getFeeSummaryByClass, getArrears,
+  getStudentStatement, recordPayment, reversePayment, getFeeSummaryByClass, getArrears,
 } from "../controllers/feeController.js";
 import {
-  getRoster, listPayments, listSponsors, createSponsor, assignSponsorship,
+  listPayments, listSponsors, createSponsor, assignSponsorship,
   removeSponsorship, recordSponsorPayment, importPayments, sendFeeReminders,
 } from "../controllers/feeAdminController.js";
 import {
   listAdjustments, requestAdjustment, reviewAdjustment, getLedgerChain,
 } from "../controllers/adjustmentController.js";
+import {
+  listStructures, getStructure, createStructure, updateStructure, setStructureStatus,
+  listFeeStudents, setStudentOverride, previewBilling, runBillingNow,
+  importFees, importOverrides, importOpeningBalances, getRoster,
+} from "../controllers/feeStructureController.js";
 
 const router = express.Router();
 router.use(protect);
 
+// reject malformed ids before any handler runs
+const validId = (req, res, next, id) =>
+  mongoose.isValidObjectId(id) ? next() : res.status(400).json({ message: "Invalid id" });
+router.param("id", validId);
+router.param("studentId", validId);
+
 const feesAdmin = [authorize("admin", "moderator"), checkPermission("fees")];
+const adminOnly = authorize("admin"); // fee setup, billing runs and imports that change what people owe
 
 const canViewStatement = async (req, res, next) => {
   const u = req.user;
@@ -32,7 +44,22 @@ const canViewStatement = async (req, res, next) => {
   return res.status(403).json({ message: "You don't have access to this module" });
 };
 
-router.post("/generate-invoices", ...feesAdmin, generateInvoicesForClass);
+/* ---- fee setup (read: fees permission · write: admin) — there is deliberately NO delete route ---- */
+router.get("/structures", checkPermission("fees"), listStructures);
+router.post("/structures/import", adminOnly, importFees);
+router.post("/structures", adminOnly, createStructure);
+router.get("/structures/:id", checkPermission("fees"), getStructure);
+router.patch("/structures/:id", adminOnly, updateStructure);
+router.patch("/structures/:id/status", adminOnly, setStructureStatus);
+router.get("/structures/:id/students", checkPermission("fees"), listFeeStudents);
+router.put("/structures/:id/students/:studentId", adminOnly, setStudentOverride);
+
+router.post("/overrides/import", adminOnly, importOverrides);
+router.post("/opening-balances/import", adminOnly, importOpeningBalances);
+router.get("/billing/preview", checkPermission("fees"), previewBilling);
+router.post("/billing/run", adminOnly, runBillingNow);
+
+/* ---- students, payments, sponsors ---- */
 router.get("/student/:studentId", canViewStatement, getStudentStatement);
 router.get("/summary-by-class", checkPermission("fees"), getFeeSummaryByClass);
 router.get("/arrears", checkPermission("fees"), getArrears);
