@@ -10,14 +10,27 @@ import {
 import {
   assignSubjectToClass, listClassSubjects, removeClassSubject,
 } from "../controllers/subjectAssignmentController.js";
+import Class from "../models/Class.js";
 
 const router = express.Router();
 router.use(protect);
+
+const setClassRoom = async (req, res) => {
+  try {
+    const room = String(req.body.room || "").trim().slice(0, 80);
+    const classDoc = await Class.findByIdAndUpdate(req.params.id, { room }, { new: true });
+    if (!classDoc) return res.status(404).json({ message: "Class not found" });
+    res.json({ class: classDoc });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to save room", error: err.message });
+  }
+};
 
 router.get("/classes", listClasses);
 router.post("/classes", authorize("admin"), createClass);
 router.patch("/classes/:id", authorize("admin"), updateClass);
 router.delete("/classes/:id", authorize("admin"), deleteClass);
+router.patch("/classes/:id/room", authorize("admin"), setClassRoom);
 
 router.get("/classes/:id/teachers", getClassTeachers);
 router.patch("/classes/:id/class-teacher", authorize("admin"), setClassTeacher);
