@@ -6,6 +6,20 @@ const same = (a, b) => String(a) === String(b);
 // a blank stream on the teacher's side means "all streams"
 const covers = (own, wanted) => !own || own === wanted;
 
+// GET /api/exams/my-assignments
+export const getMyAssignments = async (req, res) => {
+  try {
+    const teacher = await Teacher.findOne({ user: req.user._id })
+      .populate("assignments.class", "name streams")
+      .populate("assignments.subject", "name")
+      .populate("classTeacherOf.class", "name streams");
+    if (!teacher) return res.status(404).json({ message: "Teacher profile not found" });
+    res.json({ assignments: teacher.assignments, classTeacherOf: teacher.classTeacherOf });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load your classes", error: err.message });
+  }
+};
+
 // GET /api/students/roster?classId=&stream=  (names only, no fees or guardians)
 export const getClassRoster = async (req, res) => {
   try {
