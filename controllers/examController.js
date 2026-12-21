@@ -349,22 +349,39 @@ export const getExamSummary = async (req, res) => {
   }
 };
 
-// GET /api/exams/:examId/student/:studentId — report card view (only if approved, unless staff)
+// GET /api/exams/:examId/student/:studentId — report card view.
+// Staff can open any card. A student or parent can open only their own record, and only once the exam is approved.
 export const getStudentReportCard = async (req, res) => {
-  const exam = await Exam.findById(req.params.examId);
-  if (!exam) return res.status(404).json({ message: "Exam not found" });
+  try {
+    const { examId, studentId } = req.params;
+    if (!mongoose.isValidObjectId(examId) || !mongoose.isValidObjectId(studentId)) {
+      return bad(res, "Invalid exam or student");
+    }
 
-  const isStaff = ["admin", "teacher", "moderator"].includes(req.user.role);
-  if (exam.status !== "approved" && !isStaff) {
-    return res.status(403).json({ message: "Results are not yet published" });
+    const [exam, student] = await Promise.all([
+      Exam.findById(examId),
+      Student.findById(studentId).select("user guardians.user").lean(),
+    ]);
+    if (!exam) return bad(res, "Exam not found", 404);
+    if (!student) return bad(res, "Student not found", 404);
+
+    const isStaff = ["admin", "teacher", "moderator"].includes(req.user.role);
+    if (!isStaff) {
+      const me = String(req.user._id);
+      const owns = String(student.user) === me || (student.guardians || []).some((g) => String(g.user) === me);
+      if (!owns) return bad(res, "Not authorized to view this student's results", 403);
+      if (exam.status !== "approved") return bad(res, "Results are not yet published", 403);
+    }
+
+    const results = await Result.find({ exam: exam._id, student: studentId }).populate("subject", "name");
+    const overallMean = results.length
+      ? results.reduce((s, r) => s + r.totalPercentage, 0) / results.length
+      : 0;
+
+    res.json({ exam, results, overallMean: Math.round(overallMean * 100) / 100 });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load report card", error: err.message });
   }
-
-  const results = await Result.find({ exam: exam._id, student: req.params.studentId }).populate("subject", "name");
-  const overallMean = results.length
-    ? results.reduce((s, r) => s + r.totalPercentage, 0) / results.length
-    : 0;
-
-  res.json({ exam, results, overallMean: Math.round(overallMean * 100) / 100 });
 };
 
 // GET /api/exams/:examId/class/:classId — class list view with positions
