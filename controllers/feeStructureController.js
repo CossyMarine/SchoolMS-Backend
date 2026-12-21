@@ -265,6 +265,43 @@ export const runBillingNow = async (req, res) => {
   }
 };
 
+// Bills just-admitted students for the current term. Never throws: a billing problem must not
+// undo an admission. Safe to repeat, because billPeriod skips lines that already exist.
+export async function billNewStudents(studentIds, req) {
+  try {
+    const { periods, cur } = await loadPlan();
+    if (!cur) return { billed: false, reason: "No current term is set, so no fees were billed" };
+    const result = await inTx(async (session) => {
+      const fees = await FeeStructure.find({ status: "active" }).session(session);
+      const r = await billPeriod({ period: cur, periods, fees, studentIds, session });
+      if (r.docs.length) {
+        await FeeInvoice.bulkSave(r.docs, { session });
+        await appendBlock({
+          action: "FEES_BILLED",
+          payload: { year: cur.year, term: cur.term, students: r.students, lines: r.newLines, amount: r.amount },
+          actorName: req.user.fullName,
+          session,
+        });
+      }
+      return summarise(r);
+    });
+    if (result.newLines) {
+      await logAction({
+        actor: req.user,
+        action: "NEW_STUDENTS_BILLED",
+        targetType: "Student",
+        targetId: studentIds.length === 1 ? studentIds[0] : undefined,
+        details: { ...result.period, students: result.students, lines: result.newLines, amount: result.amount },
+        req,
+      });
+    }
+    return { billed: result.newLines > 0, ...result };
+  } catch (err) {
+    console.error("Auto-billing failed:", err.message);
+    return { billed: false, reason: "Auto-billing failed. Run billing from Fee setup." };
+  }
+}
+
 /* ------------------------------- fee CRUD ------------------------------- */
 
 function resolveStart(start, { periods, cur, isDefault, academicYear }) {
