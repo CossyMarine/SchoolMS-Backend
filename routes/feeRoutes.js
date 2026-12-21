@@ -7,9 +7,9 @@ import {
   getStudentStatement, recordPayment, reversePayment, getFeeSummaryByClass, getArrears,
 } from "../controllers/feeController.js";
 import {
-  listPayments, listSponsors, createSponsor, assignSponsorship,
-  removeSponsorship, recordSponsorPayment, importPayments, sendFeeReminders,
+  listPayments, listSponsors, createSponsor, recordSponsorPayment, importPayments, sendFeeReminders,
 } from "../controllers/feeAdminController.js";
+import { assignSponsorship, removeSponsorship } from "../controllers/sponsorshipController.js";
 import {
   listAdjustments, requestAdjustment, reviewAdjustment, getLedgerChain,
 } from "../controllers/adjustmentController.js";
