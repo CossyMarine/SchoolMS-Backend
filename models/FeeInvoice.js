@@ -1,5 +1,6 @@
 // models/FeeInvoice.js — one invoice per student per term
 import mongoose from "mongoose";
+import { applyCover } from "../utils/sponsorCover.js";
 
 const lineItemSchema = new mongoose.Schema(
   {
@@ -8,6 +9,7 @@ const lineItemSchema = new mongoose.Schema(
     kind: { type: String, enum: ["fee", "extra", "arrears"], default: "fee" },
     amountExpected: { type: Number, required: true },
     amountPaid: { type: Number, default: 0 },
+    sponsored: { type: Number, default: 0 }, // school-covered share, already taken off amountExpected
     // snapshot of the fee's breakdown for this term, e.g. Tuition 9,000 + Meals 3,000
     components: [{ name: String, amount: Number, _id: false }],
   },
@@ -40,5 +42,14 @@ feeInvoiceSchema.methods.recalculate = function () {
   this.balance = this.totalExpected - this.totalPaid;
   this.status = this.balance <= 0 ? "cleared" : "open";
 };
+
+// School (internal) sponsorship applies itself every time an invoice is saved
+feeInvoiceSchema.pre("save", async function () {
+  const sp = await mongoose.model("Sponsorship")
+    .findOne({ student: this.student, type: "internal" }).session(this.$session()).lean();
+  if (!sp && !this.lineItems.some((li) => li.sponsored)) return;
+  applyCover(this, sp);
+  this.recalculate();
+});
 
 export default mongoose.model("FeeInvoice", feeInvoiceSchema);
