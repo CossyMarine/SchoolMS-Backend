@@ -7,6 +7,8 @@ import Class from "../models/Class.js";
 import Student from "../models/Student.js";
 import FeeInvoice from "../models/FeeInvoice.js";
 import FeeStructure from "../models/FeeStructure.js";
+import Sponsorship from "../models/Sponsorship.js";
+import { cleanAudience, inAudience, describeAudience } from "../utils/audience.js";
 import StudentFeeOverride from "../models/StudentFeeOverride.js";
 import { appendBlock } from "../models/LedgerBlock.js";
 import { logAction } from "../models/AuditLog.js";
@@ -71,6 +73,7 @@ async function cleanFeeInput(b, { periods, existing }) {
   if (!terms.size) throw fail("Add an academic year with terms in Settings first");
 
   const out = {
+    audience: cleanAudience(b.audience ?? existing?.audience),
     name,
     code: String(b.code || "").trim().toUpperCase().slice(0, 8) || undefined,
     frequency: b.frequency,
@@ -138,6 +141,7 @@ function snapshot(f, classNames) {
     Breakdown: (f.components || []).map((c) => `${c.name} ${fmtN(c.amount)}`).join(", ") || "—",
     Classes: (f.classes || []).length ? f.classes.map((id) => classNames.get(String(id)) || "?").join(", ") : "All classes",
     Optional: f.optional ? "Yes" : "No",
+    "Who is billed": describeAudience(f.audience),
   };
 }
 const diff = (a, b) =>
@@ -166,7 +170,7 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
 
   const filter = { status: "active" };
   if (studentIds) filter._id = { $in: studentIds };
-  const students = await Student.find(filter).select("class").lean().session(session || null);
+  const students = await Student.find(filter).select("class dorm").lean().session(session || null);
   if (!students.length) return out;
 
   const [overrides, invoices] = await Promise.all([
@@ -174,6 +178,8 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
     FeeInvoice.find({ academicYear: period.year, term: period.term, student: { $in: students.map((s) => s._id) } }).session(session || null),
   ]);
   const ov = new Map(overrides.map((o) => [`${o.student}|${o.fee}`, o.mode]));
+  const sponsorships = await Sponsorship.find().select("student type").lean().session(session || null);
+  const sponsorType = new Map(sponsorships.map((s) => [String(s.student), s.type || "external"]));
   const inv = new Map(invoices.map((i) => [String(i.student), i]));
   const touched = new Set();
   const people = new Set();
@@ -184,6 +190,8 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
       if (scope.length && !scope.includes(String(s.class))) continue;
       const mode = ov.get(`${s._id}|${f._id}`);
       if (f.optional ? mode !== "include" : mode === "exclude") continue;
+      // fee-wide rule; an individual opt-in always wins
+      if (mode !== "include" && !inAudience(f.audience, s, sponsorType.get(String(s._id)))) continue;
 
       const sid = String(s._id);
       let doc = inv.get(sid);
@@ -376,8 +384,12 @@ export const updateStructure = async (req, res) => {
       const doc = await FeeStructure.findById(req.params.id).session(session);
       if (!doc) throw fail("Fee not found", 404);
       const before = snapshot(doc, names);
+      const who = JSON.stringify(cleanAudience(doc.audience));
       doc.set(await cleanFeeInput(req.body, { periods, existing: doc }));
       const changes = diff(before, snapshot(doc, names));
+      if (who !== JSON.stringify(cleanAudience(doc.audience)) && !changes.some((c) => c.field === "Who is billed")) {
+        changes.push({ field: "Who is billed", from: before["Who is billed"], to: `${describeAudience(doc.audience)} (list changed)` });
+      }
       if (!changes.length) return { fee: doc, changes };
       addHistory(doc, req, "edited", req.body.note, changes);
       await doc.save({ session });
@@ -455,7 +467,7 @@ export const listStructures = async (req, res) => {
         const b = billBy.get(String(f._id));
         return {
           id: String(f._id),
-          name: f.name, code: f.code || "", category: f.category, frequency: f.frequency,
+          name: f.name, code: f.code || "", category: f.category, frequency: f.frequency, audience: f.audience,
           termAmounts: f.termAmounts || [], amount: f.amount || 0, billTerm: f.billTerm || "",
           components: f.components || [],
           classIds: (f.classes || []).map(String),
