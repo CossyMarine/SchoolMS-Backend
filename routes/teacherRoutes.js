@@ -1,16 +1,17 @@
-// routes/teacherRoutes.js
 import express from "express";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import {
   listTeachers, getTeacherAssignments, setTeacherAssignments, getCoverage,
 } from "../controllers/teacherController.js";
 import { getMyClass } from "../controllers/classTeacherController.js";
+import { getClassTrends } from "../controllers/classTrendsController.js";
 
 const router = express.Router();
 router.use(protect);
 
 router.get("/", listTeachers);
 router.get("/my-class", authorize("teacher"), getMyClass);
+router.get("/my-class/trends", authorize("teacher"), getClassTrends);
 
 const staffGate = [authorize("admin", "moderator"), checkPermission("staffManagement")];
 router.get("/coverage", ...staffGate, getCoverage);
