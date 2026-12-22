@@ -3,6 +3,7 @@ import express from "express";
 import dotenv from "dotenv";
 import cors from "cors";
 import cookieParser from "cookie-parser";
+import morgan from "morgan";
 
 import publicRoutes from "./routes/publicRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
@@ -31,9 +32,30 @@ const ALLOWED_ORIGINS = [
   "http://localhost:3000",
 ];
 
+/* Request logging (first, so CORS and body errors are logged too) */
+app.use(morgan("dev"));
+
 app.use(cors({ origin: ALLOWED_ORIGINS, credentials: true }));
 app.use(express.json());
 app.use(cookieParser());
+
+/* Print details of every 5xx response */
+app.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+
+  res.json = (body) => {
+    if (res.statusCode >= 500) {
+      console.error(
+        `❌ ${req.method} ${req.originalUrl} → ${res.statusCode}:`,
+        body?.message,
+        body?.error ?? ""
+      );
+    }
+    return sendJson(body);
+  };
+
+  next();
+});
 
 app.get("/", (req, res) => {
   res.json({ status: `${process.env.SCHOOL_NAME || "School"} MS backend running` });
@@ -55,5 +77,16 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/notices", noticeRoutes);
 app.use("/api/timetable", timetableRoutes);
+
+/* Errors that reach Express (thrown or passed to next) */
+app.use((err, req, res, next) => {
+  console.error(`❌ ${req.method} ${req.originalUrl}:`, err);
+  if (res.headersSent) return next(err);
+
+  const status = err.status || 500;
+  res.status(status).json({
+    message: status < 500 ? err.message : "Internal server error",
+  });
+});
 
 export default app;
