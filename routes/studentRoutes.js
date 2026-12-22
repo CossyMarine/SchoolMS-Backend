@@ -8,6 +8,7 @@ import {
   getMyStudentRecords, previewNextAdmissionNumber,
 } from "../controllers/studentController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
+import { getStudentStanding } from "../controllers/standingController.js";
 import {
   validateStudentImport, commitStudentImport, downloadStudentTemplate, importTeachers,
 } from "../controllers/importController.js";
@@ -19,7 +20,7 @@ const router = express.Router();
 const admissions = checkPermission("admissions");
 const staff = [authorize("admin", "moderator"), admissions];
 
-// 5 MB cap, spreadsheets only — with a readable error instead of a raw multer crash
+// 5 MB cap, spreadsheets only, with a readable error instead of a raw multer crash
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
@@ -38,7 +39,7 @@ router.get("/me", getMyStudentRecords);
 router.get("/stats", admissions, getStudentStats);
 router.get("/roster", authorize("admin", "teacher"), getClassRoster); // keep above /:id
 
-// import / export — keep above /:id
+// import / export (keep above /:id)
 router.get("/export", ...staff, exportStudents);
 router.get("/import/template", ...staff, downloadStudentTemplate);
 router.post("/import/validate", ...staff, uploadFile, validateStudentImport);
@@ -47,6 +48,7 @@ router.post("/import/teachers", authorize("admin"), upload.single("file"), impor
 
 router.get("/", admissions, listStudents);
 router.get("/:id/insights", getStudentInsights); // ownership checked in the controller
+router.get("/:id/standing", getStudentStanding); // ownership checked in the controller
 router.get("/:id/profile", admissions, getStudentProfile);
 router.get("/:id", admissions, getStudent);
 router.post("/", admissions, admitStudent);
