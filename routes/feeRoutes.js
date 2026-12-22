@@ -14,7 +14,7 @@ import {
   listAdjustments, requestAdjustment, reviewAdjustment, getLedgerChain,
 } from "../controllers/adjustmentController.js";
 import {
-  listStructures, getStructure, createStructure, updateStructure, setStructureStatus,
+  listStructures, getStructure, createStructure, updateStructure, setStructureStatus, deleteStructure,
   listFeeStudents, setStudentOverride, previewBilling, runBillingNow,
   importFees, importOverrides, importOpeningBalances, getRoster,
 } from "../controllers/feeStructureController.js";
@@ -48,13 +48,14 @@ const canViewStatement = async (req, res, next) => {
   return res.status(403).json({ message: "You don't have access to this module" });
 };
 
-/* ---- fee setup (read: fees permission · write: admin) — there is deliberately NO delete route ---- */
+/* ---- fee setup (read: fees permission · write: admin) — delete only hides a fee, past records stay ---- */
 router.get("/structures", checkPermission("fees"), listStructures);
 router.post("/structures/import", adminOnly, importFees);
 router.post("/structures", adminOnly, createStructure);
 router.get("/structures/:id", checkPermission("fees"), getStructure);
 router.patch("/structures/:id", adminOnly, updateStructure);
 router.patch("/structures/:id/status", adminOnly, setStructureStatus);
+router.delete("/structures/:id", adminOnly, deleteStructure);
 router.get("/structures/:id/students", checkPermission("fees"), listFeeStudents);
 router.put("/structures/:id/students/:studentId", adminOnly, setStudentOverride);
 
