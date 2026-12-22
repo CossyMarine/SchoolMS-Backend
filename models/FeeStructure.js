@@ -1,4 +1,4 @@
-// models/FeeStructure.js — a fee is set ONCE here. It can be edited or disabled, never deleted.
+// models/FeeStructure.js — a fee is set ONCE here. Deleting only hides it (status "deleted"), so past records stay.
 import mongoose from "mongoose";
 
 const { Schema } = mongoose;
@@ -52,7 +52,7 @@ const feeSchema = new Schema(
     academicYear: String, // set only when isDefault is false
 
     startsAt: { academicYear: String, term: String },
-    status: { type: String, enum: ["active", "disabled"], default: "active" },
+    status: { type: String, enum: ["active", "disabled", "deleted"], default: "active" },
     disabledReason: String,
 
     history: [historySchema],
@@ -63,6 +63,7 @@ const feeSchema = new Schema(
 
 feeSchema.pre("validate", function () {
   this.nameKey = String(this.name || "").trim().toLowerCase();
+  if (this.status === "deleted") this.nameKey += `#${this._id}`; // frees the name for a new fee
   this.scope = this.isDefault ? "default" : this.academicYear || "";
 });
 feeSchema.index({ nameKey: 1, scope: 1 }, { unique: true });
