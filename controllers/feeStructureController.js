@@ -381,7 +381,7 @@ export const updateStructure = async (req, res) => {
     const { periods } = await loadPlan();
     const names = await classNameMap();
     const { fee, changes } = await inTx(async (session) => {
-      const doc = await FeeStructure.findById(req.params.id).session(session);
+      const doc = await FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session);
       if (!doc) throw fail("Fee not found", 404);
       const before = snapshot(doc, names);
       const who = JSON.stringify(cleanAudience(doc.audience));
@@ -420,7 +420,7 @@ export const setStructureStatus = async (req, res) => {
     if (status === "disabled" && reason.length < 4) return res.status(400).json({ message: "Give a short reason for disabling this fee" });
 
     const fee = await inTx(async (session) => {
-      const doc = await FeeStructure.findById(req.params.id).session(session);
+      const doc = await FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session);
       if (!doc) throw fail("Fee not found", 404);
       if (doc.status === status) return doc;
       doc.status = status;
@@ -443,11 +443,48 @@ export const setStructureStatus = async (req, res) => {
 };
 
 // GET /api/fees/structures
+// DELETE /api/fees/structures/:id  { reason }
+// Hides the fee and stops billing it. Invoices, payments and balances are not touched.
+export const deleteStructure = async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || "").trim();
+    if (reason.length < 4) return res.status(400).json({ message: "Give a short reason for deleting this fee" });
+
+    const { fee, record } = await inTx(async (session) => {
+      const doc = await FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session);
+      if (!doc) throw fail("Fee not found", 404);
+      const [sum] = await FeeInvoice.aggregate([
+        { $unwind: "$lineItems" },
+        { $match: { "lineItems.feeTypeId": doc._id } },
+        { $group: { _id: null, billed: { $sum: "$lineItems.amountExpected" }, paid: { $sum: "$lineItems.amountPaid" }, invoices: { $sum: 1 } } },
+      ]).session(session);
+      const record = {
+        name: doc.name,
+        reason,
+        statusBefore: doc.status,
+        billedSoFar: sum?.billed || 0,
+        collectedSoFar: sum?.paid || 0,
+        invoicesKept: sum?.invoices || 0,
+      };
+      doc.status = "deleted";
+      addHistory(doc, req, "deleted", reason);
+      await doc.save({ session });
+      await appendBlock({ action: "FEE_DELETED", payload: { feeId: String(doc._id), ...record }, actorName: req.user.fullName, session });
+      return { fee: doc, record };
+    });
+
+    await logAction({ actor: req.user, action: "FEE_DELETED", targetType: "FeeStructure", targetId: fee._id, details: record, req });
+    res.json({ message: "Fee deleted" });
+  } catch (err) {
+    send(res, err, "Failed to delete fee");
+  }
+};
+
 export const listStructures = async (req, res) => {
   try {
     const [{ periods, cur }, fees, names, stuAgg, ovAgg, billAgg] = await Promise.all([
       loadPlan(),
-      FeeStructure.find().sort({ category: 1, status: 1, name: 1 }).select("-history").lean(),
+      FeeStructure.find({ status: { $ne: "deleted" } }).sort({ category: 1, status: 1, name: 1 }).select("-history").lean(),
       classNameMap(),
       Student.aggregate([{ $match: { status: "active" } }, { $group: { _id: "$class", n: { $sum: 1 } } }]),
       StudentFeeOverride.aggregate([{ $group: { _id: { fee: "$fee", mode: "$mode" }, n: { $sum: 1 } } }]),
@@ -557,7 +594,7 @@ export const setStudentOverride = async (req, res) => {
     const { periods, cur } = await loadPlan();
     const out = await inTx(async (session) => {
       const [fee, student] = await Promise.all([
-        FeeStructure.findById(req.params.id).session(session),
+        FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session),
         Student.findOne({ _id: req.params.studentId, status: "active" }).select("class admissionNumber").session(session),
       ]);
       if (!fee) throw fail("Fee not found", 404);
@@ -706,7 +743,7 @@ export const importOverrides = async (req, res) => {
   try {
     const rows = rowsOf(req);
     const { periods, cur } = await loadPlan();
-    const [fees, students] = await Promise.all([FeeStructure.find(), Student.find({ status: "active" }).select("class admissionNumber")]);
+    const [fees, students] = await Promise.all([FeeStructure.find({ status: { $ne: "deleted" } }), Student.find({ status: "active" }).select("class admissionNumber")]);
     const feeBy = new Map(fees.map((f) => [f.name.toLowerCase(), f]));
     const stuBy = new Map(students.map((s) => [s.admissionNumber.toLowerCase(), s]));
     let imported = 0;
