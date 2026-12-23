@@ -3,14 +3,15 @@ import mongoose from "mongoose";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import { requireSubjectAssignment, requireClassAccess } from "../Middlewares/teacherScope.js";
 import {
-  createExam, listExams, deleteExam,
-  enterResults, approveExam, getExamSummary,
-  getStudentReportCard, getClassPerformanceSummary,
+  createExam, listExams, deleteExam, enterResults, getClassPerformanceSummary,
 } from "../controllers/examController.js";
+import {
+  approveExam, blockIncomplete, getExamSummary, getStudentReportCard,
+} from "../controllers/resultsController.js";
 import { listClassRemarks, saveRemarks, getStudentRemark } from "../controllers/remarkController.js";
 import { getMyAssignments } from "../controllers/rosterController.js";
 import examConfigRoutes from "./examConfigRoutes.js";
-import { linkPapers, paperResults, blockIncomplete } from "./examPaperRoutes.js";
+import { linkPapers, paperResults } from "./examPaperRoutes.js";
 import {
   planData, createPlan, updateExam, saveSchedule, getSchedule, publishExam, examOverview, examAllows,
   studentExamTimetables, teacherExamTimetables,
