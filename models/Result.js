@@ -45,6 +45,14 @@ const resultSchema = new mongoose.Schema(
 resultSchema.index({ exam: 1, student: 1, subject: 1 }, { unique: true });
 resultSchema.index({ exam: 1, class: 1, subject: 1 });
 
+// lists and averages skip incomplete results unless a query asks for them
+resultSchema.pre("find", function () {
+  if (!this.getOptions().withIncomplete) this.where({ status: { $ne: "incomplete" } });
+});
+resultSchema.pre("aggregate", function () {
+  this.pipeline().unshift({ $match: { status: { $ne: "incomplete" } } });
+});
+
 resultSchema.methods.recalculate = function (components) {
   let total = 0;
   for (const s of this.scores) {
