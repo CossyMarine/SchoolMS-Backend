@@ -34,7 +34,8 @@ export function calculate(config, marks) {
   const invalid = rows.find((r) => !blank(r.score) && !(Number(r.score) >= 0 && Number(r.score) <= r.p.maxScore));
   if (invalid) return { error: `${invalid.p.name} must be between 0 and ${invalid.p.maxScore}` };
 
-  const missing = rows.filter((r) => r.p.required && blank(r.score)).map((r) => r.p.name);
+  // a paper is compulsory unless it was explicitly marked optional
+  const missing = rows.filter((r) => r.p.required !== false && blank(r.score)).map((r) => r.p.name);
   const taken = rows.filter((r) => !blank(r.score));
   if (missing.length || !taken.length || (config.method === "bestOf" && taken.length < config.bestOf)) {
     return { complete: false, missing, percentage: null };
