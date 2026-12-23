@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import { requireSubjectAssignment, requireClassAccess } from "../Middlewares/teacherScope.js";
 import {
-  createExam, listExams, updateExam, deleteExam,
+  createExam, listExams, deleteExam,
   enterResults, approveExam, getExamSummary,
   getStudentReportCard, getClassPerformanceSummary,
 } from "../controllers/examController.js";
@@ -12,7 +12,8 @@ import { getMyAssignments } from "../controllers/rosterController.js";
 import examConfigRoutes from "./examConfigRoutes.js";
 import { linkPapers, paperResults, blockIncomplete } from "./examPaperRoutes.js";
 import {
-  planData, createPlan, saveSchedule, getSchedule, publishExam, examOverview, examAllows,
+  planData, createPlan, updateExam, saveSchedule, getSchedule, publishExam, examOverview, examAllows,
+  studentExamTimetables, teacherExamTimetables,
 } from "./examPlanRoutes.js";
 import Result from "../models/Result.js";
 
@@ -44,6 +45,8 @@ router.get("/my-assignments", authorize("teacher"), getMyAssignments);
 router.get("/performance/summary", getClassPerformanceSummary);
 router.get("/plan-data", ...examAdmin, planData);
 router.post("/plan", ...examAdmin, createPlan);
+router.get("/timetables/mine", authorize("teacher"), teacherExamTimetables);
+router.get("/timetables/student/:studentId", studentExamTimetables);
 
 router.post("/", ...examAdmin, createExam);
 router.patch("/:examId", ...examAdmin, updateExam);
