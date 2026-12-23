@@ -1,27 +1,41 @@
 import mongoose from "mongoose";
 
-const componentSchema = new mongoose.Schema(
-  {
-    name: { type: String, required: true },
-    weight: { type: Number, required: true },
-    maxScore: { type: Number, default: 100 },
-    usesPapers: { type: Boolean, default: false }, // marked paper by paper
-  },
-  { _id: true }
-);
+const { ObjectId, Mixed } = mongoose.Schema.Types;
+
+const componentSchema = new mongoose.Schema({
+  name: { type: String, required: true },
+  weight: { type: Number, required: true },
+  maxScore: { type: Number, default: 100 },
+  usesPapers: { type: Boolean, default: false },
+});
+
+const sittingSchema = new mongoose.Schema({
+  classes: [{ type: ObjectId, ref: "Class" }],
+  stream: { type: String, default: "" }, // blank = all streams
+  subject: { type: ObjectId, ref: "Subject", required: true },
+  subjectName: String,
+  paperId: String,
+  paperName: String,
+  date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
+  start: { type: String, required: true, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+  duration: { type: Number, required: true, min: 5, max: 600 }, // minutes
+  venue: { type: String, trim: true, default: "" },
+  invigilator: { type: ObjectId, ref: "Teacher" },
+});
 
 const examSchema = new mongoose.Schema(
   {
     name: { type: String, required: true },
     academicYear: { type: String, required: true },
     term: { type: String, required: true },
-    classes: [{ type: mongoose.Schema.Types.ObjectId, ref: "Class", required: true }],
+    classes: [{ type: ObjectId, ref: "Class", required: true }],
     components: [componentSchema],
-    // frozen copies, so later configuration changes never alter this exam
-    paperSetups: [mongoose.Schema.Types.Mixed],
-    gradings: [mongoose.Schema.Types.Mixed],
+    subjects: [{ _id: false, class: String, subject: String, subjectName: String, optional: Boolean }],
+    schedule: [sittingSchema],
+    paperSetups: [Mixed],
+    gradings: [Mixed],
     status: { type: String, enum: ["draft", "open", "approved"], default: "draft" },
-    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    approvedBy: { type: ObjectId, ref: "User" },
     approvedAt: Date,
   },
   { timestamps: true }
