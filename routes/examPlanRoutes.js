@@ -8,6 +8,7 @@ import Student from "../models/Student.js";
 import Teacher from "../models/Teacher.js";
 import AssessmentConfig from "../models/AssessmentConfig.js";
 import { logAction } from "../models/AuditLog.js";
+import { freezePolicies } from "../utils/policies.js";
 
 const same = (a, b) => String(a) === String(b);
 const fail = (res, message, code = 400) => res.status(code).json({ message });
@@ -44,11 +45,9 @@ async function gather(academicYear, classIds) {
   const problems = [];
   for (const cls of classes) {
     const has = (c) => c.classes.some((id) => same(id, cls._id));
-    const policy =
-      configs.find((c) => c.kind === "grading" && has(c)) ||
-      configs.find((c) => c.kind === "grading" && !c.classes.length);
-    if (policy) gradings.push({ class: String(cls._id), name: policy.name, version: policy.version, bands: policy.bands, passMark: policy.passMark });
-    else problems.push(`No active grading policy for ${cls.name}`);
+    const frozen = freezePolicies(configs, cls._id);
+    if (frozen.length) gradings.push(...frozen);
+    else problems.push(`No general grading policy for ${cls.name}`);
 
     const mine = links.filter((l) => l.subject && same(l.class, cls._id));
     if (!mine.length) problems.push(`No subjects are set for ${cls.name}`);
