@@ -1,12 +1,12 @@
-// routes/studentRoutes.js
 import express from "express";
 import multer from "multer";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import {
-  admitStudent, listStudents, getStudent, getStudentProfile, getStudentStats,
+  admitStudent, listStudents, getStudent, getStudentStats,
   updateStudent, updateGuardians, changeStudentClass, archiveStudent,
   getMyStudentRecords, previewNextAdmissionNumber,
 } from "../controllers/studentController.js";
+import { getStudentProfile } from "../controllers/studentProfileController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
 import { getStudentStanding } from "../controllers/standingController.js";
 import {
