@@ -19,6 +19,10 @@ const run = (handler) => async (req, res, next) => {
     res.status(bad ? 400 : 500).json({ message: bad ? "Check the values entered" : "Something went wrong", error: err.message });
   }
 };
+const isStaffAdmin = (user) => ["admin", "moderator"].includes(user.role);
+const sameStream = (a, b) => !a || !b || a === b;
+const bySitting = (a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`);
+const invigilatorName = { path: "schedule.invigilator", select: "user", populate: { path: "user", select: "fullName" } };
 
 async function currentPeriod() {
   const school = await School.getConfig();
@@ -115,10 +119,84 @@ export const createPlan = run(async (req, res) => {
   res.status(201).json({ exam });
 });
 
+/** keeps subjects, papers, grading and timetable in step with the exam's classes */
+async function syncClasses(exam, classIds) {
+  const keep = new Set(classIds);
+  const have = new Set(exam.subjects.map((s) => s.class));
+  const added = classIds.filter((id) => !have.has(id));
+  const data = added.length ? await gather(exam.academicYear, added) : { subjects: [], setups: [], gradings: [], problems: [] };
+  if (data.problems.length) return data.problems.join(". ");
+
+  exam.subjects = [...exam.subjects.filter((s) => keep.has(s.class)), ...data.subjects];
+  exam.paperSetups = [...exam.paperSetups.filter((s) => keep.has(s.class)), ...data.setups];
+  exam.gradings = [...exam.gradings.filter((g) => keep.has(g.class)), ...data.gradings];
+  exam.schedule = exam.schedule
+    .map((s) => {
+      const row = s.toObject();
+      row.classes = row.classes.filter((c) => keep.has(String(c)));
+      return row;
+    })
+    .filter((row) => row.classes.length);
+  return null;
+}
+
+/** PATCH /api/exams/:examId */
+export const updateExam = run(async (req, res) => {
+  const exam = await Exam.findById(req.params.examId);
+  if (!exam) return fail(res, "Exam not found", 404);
+  if (exam.status === "approved") return fail(res, "This exam is approved and locked");
+
+  const { name, academicYear, term, classes, components } = req.body;
+  if (name !== undefined) {
+    if (!String(name).trim()) return fail(res, "Exam name can't be empty");
+    exam.name = String(name).trim();
+  }
+  if (academicYear !== undefined) exam.academicYear = academicYear;
+  if (term !== undefined) exam.term = term;
+
+  if (classes !== undefined) {
+    if (!Array.isArray(classes) || !classes.length) return fail(res, "Select at least one class");
+    const ids = [...new Set(classes.map(String))];
+    const removed = exam.classes.filter((c) => !ids.includes(String(c)));
+    if (removed.length && (await Result.exists({ exam: exam._id, class: { $in: removed } }))) {
+      return fail(res, "Marks are already entered for a class you removed");
+    }
+    exam.classes = ids;
+    // older exams have no subject list, so there is nothing to sync
+    if (exam.subjects.length) {
+      const problem = await syncClasses(exam, ids);
+      if (problem) return fail(res, problem);
+    }
+  }
+
+  if (components !== undefined) {
+    if (await Result.exists({ exam: exam._id })) {
+      return fail(res, "Marks are already entered, so the mark parts can't change");
+    }
+    const list = (Array.isArray(components) ? components : []).map((c) => ({
+      name: String(c.name || "").trim(),
+      weight: Number(c.weight),
+      maxScore: c.maxScore === undefined || c.maxScore === "" ? 100 : Number(c.maxScore),
+      usesPapers: !!c.usesPapers,
+    }));
+    const total = list.reduce((t, c) => t + c.weight, 0);
+    if (!list.length || list.some((c) => !c.name || !(c.weight > 0) || !(c.maxScore > 0))) {
+      return fail(res, "Each mark part needs a name, weight and maximum score");
+    }
+    if (Math.abs(total - 100) > 0.001) return fail(res, `The mark parts must total 100% (now ${total}%)`);
+    if (list.filter((c) => c.usesPapers).length > 1) return fail(res, "Only one mark part can use papers");
+    exam.components = list;
+  }
+
+  await exam.save();
+  await logAction({ actor: req.user, action: "EXAM_UPDATED", targetType: "Exam", targetId: exam._id, details: { name: exam.name }, req });
+  res.json({ exam });
+});
+
 const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
 
 function checkSchedule(items, exam) {
-  const streams = (a, b) => !a.stream || !b.stream || a.stream === b.stream;
+  const streams = (a, b) => sameStream(a.stream, b.stream);
   const label = (s) => `${s.subjectName} ${s.paperName || ""}`.trim();
   for (let i = 0; i < items.length; i++) {
     const a = items[i];
@@ -150,7 +228,8 @@ export const saveSchedule = run(async (req, res) => {
 
   const items = [];
   for (const s of req.body.schedule) {
-    const classes = (s.classes || []).map(String);
+    // accept ids or the populated objects returned by getSchedule
+    const classes = (s.classes || []).map((c) => String(c?._id || c));
     const linked = classes.map((c) => exam.subjects.find((x) => same(x.class, c) && same(x.subject, s.subject)));
     if (!classes.length || linked.some((x) => !x)) return fail(res, "A timetable row has a class that does not sit that subject");
     let paperName = "";
@@ -162,7 +241,10 @@ export const saveSchedule = run(async (req, res) => {
       paperName = p.name;
     }
     if (!s.date || !s.start || !(Number(s.duration) > 0)) return fail(res, "Every row needs a date, start time and duration");
-    items.push({ ...s, classes, paperName, subjectName: linked[0].subjectName, duration: Number(s.duration), invigilator: s.invigilator || undefined });
+    items.push({
+      ...s, classes, paperName, subjectName: linked[0].subjectName,
+      duration: Number(s.duration), invigilator: s.invigilator?._id || s.invigilator || undefined,
+    });
   }
   const clash = checkSchedule(items, exam);
   if (clash) return fail(res, clash);
@@ -173,22 +255,90 @@ export const saveSchedule = run(async (req, res) => {
   res.json({ schedule: exam.schedule });
 });
 
+/** rows of a populated schedule that one student sits */
+function studentRows(exam, student, picks) {
+  return (exam.schedule || []).filter((r) => {
+    if (!sameStream(r.stream, student.stream)) return false;
+    if (!r.classes.some((c) => same(c._id, student.class))) return false;
+    const link = exam.subjects?.find((x) => same(x.class, student.class) && same(x.subject, r.subject));
+    if (!link?.optional) return true;
+    return picks.some((p) => same(p.student, student._id) && same(p.subject, r.subject) && p.academicYear === exam.academicYear);
+  });
+}
+
+const publishedExams = (filter = {}) =>
+  Exam.find({ ...filter, status: { $ne: "draft" }, "schedule.0": { $exists: true } })
+    .sort({ createdAt: -1 })
+    .populate("schedule.classes", "name")
+    .populate(invigilatorName)
+    .lean();
+
+const summary = (exam, schedule) => ({
+  _id: exam._id, name: exam.name, term: exam.term,
+  academicYear: exam.academicYear, status: exam.status,
+  schedule: schedule.sort(bySitting),
+});
+
 export const getSchedule = run(async (req, res) => {
   const exam = await Exam.findById(req.params.examId)
     .populate("schedule.classes", "name")
-    .populate({ path: "schedule.invigilator", select: "user", populate: { path: "user", select: "fullName" } })
+    .populate(invigilatorName)
     .lean();
   if (!exam) return fail(res, "Exam not found", 404);
 
   let rows = exam.schedule || [];
+  if (exam.status === "draft" && !isStaffAdmin(req.user)) rows = [];
   if (["student", "parent"].includes(req.user.role)) {
     const kids = await Student.find({ $or: [{ user: req.user._id }, { "guardians.user": req.user._id }] }).select("class stream").lean();
-    rows = exam.status === "draft" ? [] : rows.filter((r) =>
-      kids.some((k) => r.classes.some((c) => same(c._id, k.class)) && (!r.stream || r.stream === k.stream))
-    );
+    const picks = await StudentSubject.find({ student: { $in: kids.map((k) => k._id) } }).lean();
+    const mine = new Set(kids.flatMap((k) => studentRows({ ...exam, schedule: rows }, k, picks)));
+    rows = rows.filter((r) => mine.has(r));
   }
-  rows.sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+  rows.sort(bySitting);
   res.json({ name: exam.name, schedule: rows });
+});
+
+/** GET /api/exams/timetables/student/:studentId */
+export const studentExamTimetables = run(async (req, res) => {
+  const student = await Student.findById(req.params.studentId).lean();
+  if (!student) return fail(res, "Student not found", 404);
+  const allowed =
+    isStaffAdmin(req.user) || req.user.role === "teacher" ||
+    same(student.user, req.user._id) ||
+    (student.guardians || []).some((g) => same(g.user, req.user._id));
+  if (!allowed) return fail(res, "Not authorized", 403);
+
+  const [exams, picks] = await Promise.all([
+    publishedExams({ classes: student.class }),
+    StudentSubject.find({ student: student._id }).lean(),
+  ]);
+  res.json({
+    exams: exams.map((e) => summary(e, studentRows(e, student, picks))).filter((e) => e.schedule.length),
+  });
+});
+
+/** GET /api/exams/timetables/mine — sittings a teacher teaches or invigilates */
+export const teacherExamTimetables = run(async (req, res) => {
+  const teacher = await Teacher.findOne({ user: req.user._id }).lean();
+  if (!teacher) return res.json({ exams: [] });
+
+  const teaches = (r) =>
+    (teacher.assignments || []).some(
+      (a) => same(a.subject, r.subject) && sameStream(a.stream, r.stream) && r.classes.some((c) => same(c._id, a.class))
+    );
+  const exams = await publishedExams();
+  res.json({
+    exams: exams
+      .map((e) =>
+        summary(
+          e,
+          e.schedule
+            .map((r) => ({ ...r, teaching: teaches(r), invigilating: same(r.invigilator?._id, teacher._id) }))
+            .filter((r) => r.teaching || r.invigilating)
+        )
+      )
+      .filter((e) => e.schedule.length),
+  });
 });
 
 export const publishExam = run(async (req, res) => {
