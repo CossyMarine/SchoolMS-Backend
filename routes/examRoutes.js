@@ -9,15 +9,17 @@ import {
 } from "../controllers/examController.js";
 import { listClassRemarks, saveRemarks, getStudentRemark } from "../controllers/remarkController.js";
 import { getMyAssignments } from "../controllers/rosterController.js";
+import examConfigRoutes from "./examConfigRoutes.js";
 
 const router = express.Router();
 router.use(protect);
 
 const examAdmin = [authorize("admin", "moderator"), checkPermission("results")];
 
+router.use("/config", examConfigRoutes); // keep above the /:examId routes
 router.get("/", listExams);
 router.get("/my-assignments", authorize("teacher"), getMyAssignments);
-router.get("/performance/summary", getClassPerformanceSummary); // keep above the /:examId routes
+router.get("/performance/summary", getClassPerformanceSummary);
 
 router.post("/", ...examAdmin, createExam);
 router.patch("/:examId", ...examAdmin, updateExam);
@@ -27,7 +29,6 @@ router.get("/:examId/summary", ...examAdmin, getExamSummary);
 router.post("/:examId/results", requireSubjectAssignment, enterResults);
 router.post("/:examId/approve", ...examAdmin, approveExam);
 
-// report-card remarks — access rules live in remarkController (admin / results moderator / class teacher)
 router.put("/:examId/remarks", authorize("admin", "moderator", "teacher"), saveRemarks);
 router.get("/:examId/class/:classId/remarks", authorize("admin", "moderator", "teacher"), listClassRemarks);
 router.get("/:examId/student/:studentId/remark", getStudentRemark);
