@@ -7,10 +7,13 @@ import { computeGrade } from "./grading.js";
 export const idOf = (v) => String(v?._id ?? v);
 export const round2 = (n) => Math.round(n * 100) / 100;
 
-/** The policy frozen on the exam; exams without one use the school scale */
-export function gradeOf(exam, classId, value, system) {
+/** Subject policy first, then the class's general one; exams without one use the school scale */
+export function gradeOf(exam, classId, value, system, subjectId) {
   if (value === null) return { grade: null };
-  const policy = exam.gradings?.find((g) => g.class === idOf(classId));
+  const mine = exam.gradings?.filter((g) => g.class === idOf(classId)) || [];
+  const policy =
+    (subjectId && mine.find((g) => g.subject === idOf(subjectId))) ||
+    mine.find((g) => !g.subject);
   if (!policy) return { grade: computeGrade(value, system) };
   return gradeFor(value, policy.bands) || { grade: null };
 }
@@ -73,7 +76,7 @@ export async function standings(exam, classId, system) {
       ? round2(done.reduce((t, r) => t + r.totalPercentage, 0) / done.length)
       : null;
     const points = done
-      .map((r) => gradeOf(exam, classId, r.totalPercentage, system).points)
+      .map((r) => gradeOf(exam, classId, r.totalPercentage, system, r.subject).points)
       .filter((p) => typeof p === "number");
 
     return {
