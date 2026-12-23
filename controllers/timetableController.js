@@ -1,9 +1,9 @@
-// controllers/timetableController.js
 import mongoose from "mongoose";
 import TimetableSlot from "../models/TimetableSlot.js";
 import Teacher from "../models/Teacher.js";
 import Student from "../models/Student.js";
 import Class from "../models/Class.js";
+import ClassSubject from "../models/ClassSubject.js";
 import { logAction } from "../models/AuditLog.js";
 
 const load = (filter) =>
@@ -18,6 +18,32 @@ export const getClassTimetable = async (req, res) => {
   const { classId, stream = "" } = req.query;
   if (!mongoose.isValidObjectId(classId)) return res.status(400).json({ message: "Select a class" });
   res.json({ slots: await load({ class: classId, stream }) });
+};
+
+/** GET /api/timetable/options?classId=&stream= — what the editor can pick from */
+export const getOptions = async (req, res) => {
+  const { classId, stream = "" } = req.query;
+  if (!mongoose.isValidObjectId(classId)) return res.status(400).json({ message: "Select a class" });
+
+  const [links, teachers, slots] = await Promise.all([
+    ClassSubject.find({ class: classId }).populate("subject", "name").lean(),
+    Teacher.find({ isActive: true }).populate("user", "fullName").select("user assignments").lean(),
+    TimetableSlot.find({ teacher: { $ne: null } }).populate("class", "name").lean(),
+  ]);
+
+  res.json({
+    subjects: links.filter((l) => l.subject).map((l) => ({ _id: l.subject._id, name: l.subject.name })),
+    teachers: teachers.map((t) => ({
+      _id: t._id,
+      name: t.user?.fullName || "Unnamed",
+      subjects: (t.assignments || [])
+        .filter((a) => String(a.class) === classId && (!a.stream || !stream || a.stream === stream))
+        .map((a) => String(a.subject)),
+    })),
+    busy: slots
+      .filter((s) => String(s.class?._id) !== classId || s.stream !== stream)
+      .map((s) => ({ teacher: s.teacher, day: s.day, period: s.period, where: `${s.class?.name || ""} ${s.stream}`.trim() })),
+  });
 };
 
 /** GET /api/timetable/mine */
@@ -57,6 +83,9 @@ export const saveSlot = async (req, res) => {
   if (!subjectId) {
     await TimetableSlot.deleteOne(key);
   } else {
+    if (!mongoose.isValidObjectId(subjectId) || !(await ClassSubject.exists({ class: classId, subject: subjectId }))) {
+      return res.status(400).json({ message: "This class doesn't take that subject" });
+    }
     if (teacherId) {
       const others = await TimetableSlot.find({ teacher: teacherId, day, period: key.period })
         .populate("class", "name")
