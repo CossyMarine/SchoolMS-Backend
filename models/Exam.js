@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import ResultRule, { ruleFor } from "./ResultRule.js";
 
 const { ObjectId, Mixed } = mongoose.Schema.Types;
 
@@ -34,6 +35,7 @@ const examSchema = new mongoose.Schema(
     schedule: [sittingSchema],
     paperSetups: [Mixed],
     gradings: [Mixed],
+    resultRules: [Mixed], // frozen at approval
     status: { type: String, enum: ["draft", "open", "approved"], default: "draft" },
     approvedBy: { type: ObjectId, ref: "User" },
     approvedAt: Date,
@@ -50,6 +52,18 @@ examSchema.pre("save", function () {
   if (!name || this.components.some((c) => c.usesPapers)) return;
   const match = this.components.find((c) => c.name === name);
   if (match) match.usesPapers = true;
+});
+
+// freeze the result rules on approval, and clear subject positions where they are off
+examSchema.pre("save", async function () {
+  if (!this.isModified("status") || this.status !== "approved") return;
+  const rules = await ResultRule.find({ academicYear: this.academicYear }).lean();
+  this.resultRules = rules.map((r) => ({ ...r, class: r.class ? String(r.class) : null }));
+  for (const classId of this.classes) {
+    if (ruleFor(rules, classId).subjectPosition === false) {
+      await mongoose.model("Result").updateMany({ exam: this._id, class: classId }, { $unset: { classPosition: 1 } });
+    }
+  }
 });
 
 export default mongoose.model("Exam", examSchema);
