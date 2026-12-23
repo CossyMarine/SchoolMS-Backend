@@ -8,7 +8,8 @@ const router = express.Router();
 router.use(authorize("admin", "moderator"), checkPermission("results"));
 
 const FIELDS = ["name", "academicYear", "classes", "subject", "method", "bestOf", "papers", "bands", "passMark"];
-const pick = (body) => Object.fromEntries(FIELDS.filter((f) => f in body).map((f) => [f, body[f] === "" ? undefined : body[f]]));
+const pick = (body) =>
+  Object.fromEntries(FIELDS.filter((f) => f in body).map((f) => [f, body[f] === "" ? undefined : body[f]]));
 
 const run = (handler) => async (req, res) => {
   try {
@@ -28,12 +29,14 @@ const find = async (req, res, status) => {
   return null;
 };
 
-/** another active setup already covering one of these classes */
+/** another active setup for the same subject (or general) covering one of these classes */
 const findClash = async (config, family) => {
   const others = await AssessmentConfig.find({
-    kind: config.kind, status: "active", academicYear: config.academicYear,
+    kind: config.kind,
+    status: "active",
+    academicYear: config.academicYear,
+    subject: config.subject || null,
     ...(family && { family: { $ne: family } }),
-    ...(config.kind === "papers" && { subject: config.subject }),
   }).lean();
   const mine = (config.classes || []).map(String);
   return others.find((o) =>
@@ -68,7 +71,8 @@ router.post("/apply", run(async (req, res) => {
 
   const last = previous && (await AssessmentConfig.findOne({ family: previous.family }).sort({ version: -1 }));
   const doc = await AssessmentConfig.create({
-    ...data, status: "active",
+    ...data,
+    status: "active",
     ...(previous && { family: previous.family, version: last.version + 1 }),
   });
   await AssessmentConfig.updateMany({ family: doc.family, status: "active", _id: { $ne: doc._id } }, { status: "archived" });
