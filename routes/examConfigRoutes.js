@@ -28,6 +28,20 @@ const find = async (req, res, status) => {
   return null;
 };
 
+/** another active setup already covering one of these classes */
+const findClash = async (config, family) => {
+  const others = await AssessmentConfig.find({
+    kind: config.kind, status: "active", academicYear: config.academicYear,
+    ...(family && { family: { $ne: family } }),
+    ...(config.kind === "papers" && { subject: config.subject }),
+  }).lean();
+  const mine = (config.classes || []).map(String);
+  return others.find((o) =>
+    mine.length ? o.classes.some((c) => mine.includes(String(c))) : !o.classes.length
+  );
+};
+const clashMessage = (clash) => `"${clash.name}" is already active for these classes. Archive it first.`;
+
 router.get("/", run(async (req, res) => {
   const items = await AssessmentConfig.find({ kind: req.query.kind }).sort({ name: 1, version: -1 }).lean();
   res.json({ items });
@@ -39,6 +53,27 @@ router.post("/preview", run(async (req, res) => {
   const result = error ? { error } : calculate(config, marks || {});
   if (result.error) return res.status(400).json({ message: result.error });
   res.json(result);
+}));
+
+/** save a subject's papers and activate them; editing makes a new version */
+router.post("/apply", run(async (req, res) => {
+  const previous = req.body._id ? await AssessmentConfig.findById(req.body._id) : null;
+  if (req.body._id && !previous) return res.status(404).json({ message: "Not found" });
+
+  const data = { ...pick(req.body), kind: "papers" };
+  const error = validateConfig(data);
+  if (error) return res.status(400).json({ message: error });
+  const clash = await findClash(data, previous?.family);
+  if (clash) return res.status(400).json({ message: clashMessage(clash) });
+
+  const last = previous && (await AssessmentConfig.findOne({ family: previous.family }).sort({ version: -1 }));
+  const doc = await AssessmentConfig.create({
+    ...data, status: "active",
+    ...(previous && { family: previous.family, version: last.version + 1 }),
+  });
+  await AssessmentConfig.updateMany({ family: doc.family, status: "active", _id: { $ne: doc._id } }, { status: "archived" });
+  await audit(req, "ASSESSMENT_CONFIG_ACTIVATED", doc);
+  res.status(201).json({ item: doc });
 }));
 
 router.post("/", run(async (req, res) => {
@@ -68,16 +103,8 @@ router.post("/:id/activate", run(async (req, res) => {
   if (!doc) return;
   const error = validateConfig(doc.toObject());
   if (error) return res.status(400).json({ message: error });
-
-  const others = await AssessmentConfig.find({
-    kind: doc.kind, status: "active", academicYear: doc.academicYear,
-    family: { $ne: doc.family }, ...(doc.kind === "papers" && { subject: doc.subject }),
-  }).lean();
-  const mine = doc.classes.map(String);
-  const clash = others.find((o) =>
-    mine.length ? o.classes.some((c) => mine.includes(String(c))) : !o.classes.length
-  );
-  if (clash) return res.status(400).json({ message: `"${clash.name}" is already active for these classes. Archive it first.` });
+  const clash = await findClash(doc, doc.family);
+  if (clash) return res.status(400).json({ message: clashMessage(clash) });
 
   await AssessmentConfig.updateMany({ family: doc.family, status: "active" }, { status: "archived" });
   doc.status = "active";
