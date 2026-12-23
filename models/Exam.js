@@ -27,4 +27,15 @@ const examSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// editing an exam rebuilds its components, so carry the paper link over by name
+examSchema.post("init", (doc) => {
+  doc.$locals.paperComponent = doc.components?.find((c) => c.usesPapers)?.name;
+});
+examSchema.pre("save", function () {
+  const name = this.$locals.paperComponent;
+  if (!name || this.components.some((c) => c.usesPapers)) return;
+  const match = this.components.find((c) => c.name === name);
+  if (match) match.usesPapers = true;
+});
+
 export default mongoose.model("Exam", examSchema);
