@@ -6,6 +6,10 @@ import Submission from "../models/Submission.js";
 import MarkHistory from "../models/MarkHistory.js";
 import { logAction } from "../models/AuditLog.js";
 import { excuseOf, idOf } from "../utils/results.js";
+import {
+  createExam, deleteExam, enterResults, getClassPerformanceSummary,
+} from "../controllers/examController.js";
+import { listExams } from "../controllers/analyticsController.js";
 
 const fail = (res, message, code = 400) => res.status(code).json({ message });
 
