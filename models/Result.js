@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { gradeFor } from "../utils/assessment.js";
 
 const { ObjectId } = mongoose.Schema.Types;
 
@@ -51,6 +52,15 @@ resultSchema.pre("find", function () {
 });
 resultSchema.pre("aggregate", function () {
   this.pipeline().unshift({ $match: { status: { $ne: "incomplete" } } });
+});
+
+// the exam's policy always decides the grade, however the marks were entered
+resultSchema.pre("save", async function () {
+  if (this.status === "incomplete" || !(this.isModified("totalPercentage") || this.isModified("grade"))) return;
+  const exam = await mongoose.model("Exam").findById(this.exam).select("gradings").lean();
+  const mine = exam?.gradings?.filter((g) => g.class === String(this.class)) || [];
+  const policy = mine.find((g) => g.subject === String(this.subject)) || mine.find((g) => !g.subject);
+  if (policy) this.grade = gradeFor(this.totalPercentage, policy.bands)?.grade;
 });
 
 resultSchema.methods.recalculate = function (components) {
