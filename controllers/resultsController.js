@@ -5,8 +5,11 @@ import Student from "../models/Student.js";
 import Teacher from "../models/Teacher.js";
 import School from "../models/School.js";
 import ClassSubject from "../models/ClassSubject.js";
+import OfficialProfile from "../models/OfficialProfile.js";
+import ReportLayout from "../models/ReportLayout.js";
 import { logAction } from "../models/AuditLog.js";
 import { standings, rankBy, excuseOf, gradeOf, idOf, round2 } from "../utils/results.js";
+import { gradeFor } from "../utils/assessment.js";
 
 const fail = (res, message, code = 400) => res.status(code).json({ message });
 const run = (handler) => async (req, res, next) => {
@@ -23,8 +26,7 @@ export const blockIncomplete = run(async (req, res, next) => {
   const exam = await Exam.findById(req.params.examId).lean();
   if (!exam) return fail(res, "Exam not found", 404);
   const open = await Result.find({ exam: exam._id, status: "incomplete" })
-    .setOptions({ withIncomplete: true })
-    .lean();
+    .setOptions({ withIncomplete: true }).lean();
   const count = open.filter((r) => !excuseOf(r, exam)).length;
   if (count) return fail(res, `${count} results still have missing marks.`);
   next();
@@ -39,8 +41,7 @@ export const approveExam = run(async (req, res) => {
   for (const classId of exam.classes) {
     const results = await Result.find({ exam: exam._id, class: classId }).lean();
     for (const subject of new Set(results.map((r) => idOf(r.subject)))) {
-      const group = results.filter((r) => idOf(r.subject) === subject);
-      rankBy(group, (r) => r.totalPercentage, "classPosition");
+      rankBy(results.filter((r) => idOf(r.subject) === subject), (r) => r.totalPercentage, "classPosition");
     }
     if (results.length) {
       await Result.bulkWrite(
@@ -51,9 +52,7 @@ export const approveExam = run(async (req, res) => {
     }
   }
 
-  exam.status = "approved";
-  exam.approvedBy = req.user._id;
-  exam.approvedAt = new Date();
+  exam.set({ status: "approved", approvedBy: req.user._id, approvedAt: new Date() });
   await exam.save();
   await logAction({ actor: req.user, action: "EXAM_APPROVED", targetType: "Exam", targetId: exam._id, req });
   res.json({ message: "Exam approved and positions calculated", exam });
@@ -90,10 +89,7 @@ export const getExamSummary = run(async (req, res) => {
         progress: expected ? Math.min(100, Math.round((results.length / expected) * 100)) : null,
         mean: average(results),
         subjects: [...bySubject].map(([id, list]) => ({
-          id,
-          name: list[0].subject?.name || "—",
-          mean: average(list),
-          count: list.length,
+          id, name: list[0].subject?.name || "—", mean: average(list), count: list.length,
         })),
         students: rows.filter((r) => r.mean !== null),
       };
@@ -101,6 +97,23 @@ export const getExamSummary = run(async (req, res) => {
   );
   res.json({ exam, classes, gradingSystem: school.gradingSystem });
 });
+
+/** grades under the official rules, shown beside the school's own */
+async function officialGrades(exam, classId, results) {
+  const profiles = exam.status === "approved"
+    ? exam.officialProfiles || []
+    : await OfficialProfile.find({ academicYear: exam.academicYear, active: true }).lean();
+  const profile = profiles.find((p) => p.classes.some((c) => String(c) === idOf(classId)));
+  if (!profile) return null;
+  return {
+    name: profile.name,
+    authority: profile.authority,
+    source: profile.source,
+    subjects: Object.fromEntries(
+      results.map((r) => [idOf(r.subject), gradeFor(r.totalPercentage, profile.bands)?.grade ?? null])
+    ),
+  };
+}
 
 export const getStudentReportCard = run(async (req, res) => {
   const { examId, studentId } = req.params;
@@ -133,9 +146,10 @@ export const getStudentReportCard = run(async (req, res) => {
   if (!allowed) return fail(res, "These results are not available to you", 403);
 
   const school = await School.getConfig();
-  const [results, { rows, size }] = await Promise.all([
+  const [results, { rows, size }, layouts] = await Promise.all([
     Result.find({ exam: exam._id, student: studentId }).populate("subject", "name"),
     standings(exam, classId, school.gradingSystem),
+    ReportLayout.find({ class: { $in: [classId, null] } }).lean(),
   ]);
   const me = rows.find((r) => r.id === studentId);
   res.json({
@@ -143,5 +157,7 @@ export const getStudentReportCard = run(async (req, res) => {
     results,
     overallMean: me?.mean ?? 0,
     overall: me ? { ...me, of: size } : { grade: gradeOf(exam, classId, null).grade },
+    official: await officialGrades(exam, classId, results),
+    layout: layouts.find((l) => l.class) || layouts[0] || null,
   });
 });
