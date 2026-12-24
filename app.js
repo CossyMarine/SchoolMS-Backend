@@ -23,6 +23,7 @@ import noticeRoutes from "./routes/noticeRoutes.js";
 import timetableRoutes from "./routes/timetableRoutes.js";
 import eventRoutes from "./routes/eventRoutes.js";
 import resultRuleRoutes from "./routes/resultRuleRoutes.js";
+import rubricRoutes from "./routes/rubricRoutes.js";
 
 dotenv.config();
 
@@ -81,6 +82,7 @@ app.use("/api/notices", noticeRoutes);
 app.use("/api/timetable", timetableRoutes);
 app.use("/api/events", eventRoutes);
 app.use("/api/result-rules", resultRuleRoutes);
+app.use("/api/rubrics", rubricRoutes);
 
 /* Errors that reach Express (thrown or passed to next) */
 app.use((err, req, res, next) => {
