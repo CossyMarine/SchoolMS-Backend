@@ -25,6 +25,7 @@ import eventRoutes from "./routes/eventRoutes.js";
 import resultRuleRoutes from "./routes/resultRuleRoutes.js";
 import rubricRoutes from "./routes/rubricRoutes.js";
 import reportSettingsRoutes from "./routes/reportSettingsRoutes.js";
+import analyticsRoutes from "./routes/analyticsRoutes.js";
 
 dotenv.config();
 
@@ -85,6 +86,7 @@ app.use("/api/events", eventRoutes);
 app.use("/api/result-rules", resultRuleRoutes);
 app.use("/api/rubrics", rubricRoutes);
 app.use("/api/report-settings", reportSettingsRoutes);
+app.use("/api/analytics", analyticsRoutes);
 
 /* Errors that reach Express (thrown or passed to next) */
 app.use((err, req, res, next) => {
