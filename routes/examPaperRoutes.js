@@ -3,7 +3,9 @@ import Result from "../models/Result.js";
 import Class from "../models/Class.js";
 import AssessmentConfig from "../models/AssessmentConfig.js";
 import { logAction } from "../models/AuditLog.js";
-import { calculate, gradeFor } from "../utils/assessment.js";
+import { calculate } from "../utils/assessment.js";
+import { freezePolicies } from "../utils/policies.js";
+import { gradeOf } from "../utils/results.js";
 
 const same = (a, b) => String(a) === String(b);
 const fail = (res, message, code = 400) => res.status(code).json({ message });
@@ -34,11 +36,9 @@ export const linkPapers = run(async (req, res) => {
   const gradings = [];
   for (const cls of classes) {
     const has = (c) => c.classes.some((id) => same(id, cls._id));
-    const policy =
-      configs.find((c) => c.kind === "grading" && has(c)) ||
-      configs.find((c) => c.kind === "grading" && !c.classes.length);
-    if (!policy) return fail(res, `No active grading policy for ${cls.name} in ${exam.academicYear}`);
-    gradings.push({ class: String(cls._id), name: policy.name, version: policy.version, bands: policy.bands, passMark: policy.passMark });
+    const frozen = freezePolicies(configs, cls._id);
+    if (!frozen.length) return fail(res, `No general grading policy for ${cls.name} in ${exam.academicYear}`);
+    gradings.push(...frozen);
 
     for (const c of configs.filter((x) => x.kind === "papers" && x.subject && has(x))) {
       setups.push({
@@ -67,8 +67,9 @@ export const paperResults = run(async (req, res, next) => {
 
   const { classId, subjectId, entries } = req.body;
   if (!Array.isArray(entries) || !entries.length) return fail(res, "No marks to save");
-  const grading = exam.gradings.find((g) => g.class === String(classId));
-  if (!grading) return fail(res, "This exam is not set up for that class");
+  if (!exam.gradings.some((g) => g.class === String(classId))) {
+    return fail(res, "This exam is not set up for that class");
+  }
   const setup = exam.paperSetups.find((s) => s.class === String(classId) && s.subject === String(subjectId));
 
   const docs = [];
@@ -116,7 +117,7 @@ export const paperResults = run(async (req, res, next) => {
     doc.status = complete ? "complete" : "incomplete";
     if (complete) {
       doc.recalculate(exam.components);
-      doc.grade = gradeFor(doc.totalPercentage, grading.bands)?.grade;
+      doc.grade = gradeOf(exam, classId, doc.totalPercentage, null, subjectId).grade;
     } else {
       doc.totalPercentage = null;
       doc.grade = "Incomplete";
@@ -128,10 +129,4 @@ export const paperResults = run(async (req, res, next) => {
   for (const doc of docs) await doc.save();
   await logAction({ actor: req.user, action: "RESULTS_ENTERED", targetType: "Exam", targetId: exam._id, details: { classId, subjectId, count: docs.length }, req });
   res.json({ message: `${docs.length} results saved`, results: docs });
-});
-
-export const blockIncomplete = run(async (req, res, next) => {
-  const count = await Result.countDocuments({ exam: req.params.examId, status: "incomplete" });
-  if (count) return fail(res, `${count} results are incomplete. Enter or resolve the missing marks first.`);
-  next();
 });
