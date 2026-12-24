@@ -1,28 +1,15 @@
-// utils/admissionNumber.js
 import Counter from "../models/Counter.js";
+import Student from "../models/Student.js";
 
-const DEFAULT_FORMAT = "ADM-{YEAR}-{SEQ:3}";
-
-// Supported tokens: {YEAR}, {SEQ}, {SEQ:3} (zero-padded to 3 digits)
-// Falls back to DEFAULT_FORMAT when the format is empty or missing.
-export function formatAdmission(format, academicYear, seq) {
-  const f = typeof format === "string" && format.trim() ? format.trim() : DEFAULT_FORMAT;
-
-  let out = f.replace(/\{SEQ(?::(\d+))?\}|\{YEAR\}/g, (match, padLength) => {
-    if (match === "{YEAR}") return String(academicYear);
-    const pad = padLength ? parseInt(padLength, 10) : 0;
-    return String(seq).padStart(pad, "0");
-  });
-
-  // Format had no {SEQ}: append one so numbers stay unique
-  if (!/\{SEQ/.test(f)) {
-    out += `-${String(seq).padStart(3, "0")}`;
-  }
-
-  return out;
+/** 0001, 0002 … 9999, 10000 and onwards */
+export function formatAdmission(_format, _academicYear, seq) {
+  return String(seq).padStart(4, "0");
 }
 
 export async function generateAdmissionNumber(school, academicYear) {
-  const seq = await Counter.nextSequence(`admission-${academicYear}`);
-  return formatAdmission(school.admissionNumberFormat, academicYear, seq);
+  let number;
+  do {
+    number = formatAdmission(null, academicYear, await Counter.nextSequence(`admission-${academicYear}`));
+  } while (await Student.exists({ admissionNumber: number }));
+  return number;
 }
