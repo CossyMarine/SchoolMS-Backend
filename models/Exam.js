@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import ResultRule, { ruleFor } from "./ResultRule.js";
+import OfficialProfile from "./OfficialProfile.js";
 
 const { ObjectId, Mixed } = mongoose.Schema.Types;
 
@@ -36,6 +37,7 @@ const examSchema = new mongoose.Schema(
     paperSetups: [Mixed],
     gradings: [Mixed],
     resultRules: [Mixed], // frozen at approval
+    officialProfiles: [Mixed], // frozen at approval
     status: { type: String, enum: ["draft", "open", "approved"], default: "draft" },
     approvedBy: { type: ObjectId, ref: "User" },
     approvedAt: Date,
@@ -54,11 +56,15 @@ examSchema.pre("save", function () {
   if (match) match.usesPapers = true;
 });
 
-// freeze the result rules on approval, and clear subject positions where they are off
+// freeze the rules on approval, and clear subject positions where they are off
 examSchema.pre("save", async function () {
   if (!this.isModified("status") || this.status !== "approved") return;
-  const rules = await ResultRule.find({ academicYear: this.academicYear }).lean();
+  const [rules, profiles] = await Promise.all([
+    ResultRule.find({ academicYear: this.academicYear }).lean(),
+    OfficialProfile.find({ academicYear: this.academicYear, active: true }).lean(),
+  ]);
   this.resultRules = rules.map((r) => ({ ...r, class: r.class ? String(r.class) : null }));
+  this.officialProfiles = profiles.map((p) => ({ ...p, classes: p.classes.map(String) }));
   for (const classId of this.classes) {
     if (ruleFor(rules, classId).subjectPosition === false) {
       await mongoose.model("Result").updateMany({ exam: this._id, class: classId }, { $unset: { classPosition: 1 } });
