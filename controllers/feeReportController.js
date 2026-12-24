@@ -6,12 +6,13 @@ import { logAction } from "../models/AuditLog.js";
 
 const sum = (list, key) => list.reduce((t, x) => t + (x[key] || 0), 0);
 const COLUMNS = [
-  ["Adm No", "admissionNumber", 18], ["Student Name", "name", 32], ["Class", "className", 18],
+  ["Adm No", "admissionNumber", 14], ["Student Name", "name", 32], ["Class", "className", 18],
   ["Billed", "billed", 16], ["Paid", "paid", 16], ["Balance", "balance", 16],
   ["Arrears", "arrears", 16], ["Total Due", "totalDue", 18],
 ];
+const today = () => new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Nairobi" });
 
-async function buildReport({ period = "term", classId, stream, owing }) {
+async function buildReport({ period = "term", classId, stream, owing, stamp = "date" }) {
   const school = await School.getConfig();
   const year = school.academicYears.find((y) => y.isCurrent);
   const terms = (year?.terms || []).map((t) => t.name);
@@ -33,8 +34,7 @@ async function buildReport({ period = "term", classId, stream, owing }) {
 
   const rows = students.map((s) => {
     const mine = byStudent.get(String(s._id)) || [];
-    const thisYear = mine.filter((i) => i.academicYear === year.year);
-    const current = period === "year" ? thisYear : thisYear.filter((i) => i.term === term);
+    const current = mine.filter((i) => i.academicYear === year.year && (period === "year" || i.term === term));
     // arrears never include anything already counted in the balance
     const earlier = mine.filter((i) =>
       i.academicYear.localeCompare(year.year, undefined, { numeric: true }) < 0 ||
@@ -56,9 +56,15 @@ async function buildReport({ period = "term", classId, stream, owing }) {
     .sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
 
   const totals = Object.fromEntries(["billed", "paid", "balance", "arrears", "totalDue"].map((k) => [k, sum(rows, k)]));
+  const subtitle = [
+    stamp !== "none" && `Academic year ${year.year}`,
+    stamp === "date" && `Date: ${today()}`,
+  ].filter(Boolean).join(" · ");
+
   return {
     school: { name: school.name, address: school.address, phone: school.phone },
-    title: period === "year" ? `Fee balances, ${year.year}` : `Fee balances, ${term} ${year.year}`,
+    title: period === "year" ? "Fee balances, whole year" : `Fee balances, ${term}`,
+    subtitle,
     rows,
     totals,
   };
@@ -74,7 +80,7 @@ async function workbook(report) {
   [
     [report.school.name, 16, true],
     [report.title, 12, true],
-    [`Generated ${new Date().toLocaleDateString("en-GB", { timeZone: "Africa/Nairobi" })} · ${report.rows.length} students`, 10, false],
+    [report.subtitle, 10, false],
   ].forEach(([text, size, bold], i) => {
     ws.mergeCells(i + 1, 1, i + 1, COLUMNS.length);
     Object.assign(ws.getCell(i + 1, 1), { value: text, font: { size, bold }, alignment: { horizontal: "center" } });
