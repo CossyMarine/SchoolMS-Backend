@@ -1,6 +1,38 @@
 // models/Student.js
 import mongoose from "mongoose";
 
+const identifiersSchema = new mongoose.Schema(
+  {
+    upi: String, // only as officially issued — never generated here
+    legacyNemisNo: String,
+    registrationStatus: { type: String, enum: ["pending", "registered", "unavailable"], default: "pending" },
+    verificationStatus: { type: String, enum: ["unverified", "verified"], default: "unverified" },
+    verifiedAt: Date,
+    verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    birthCertEntryNo: String,
+    birthCertSerialNo: String,
+    assessmentNo: String,
+    kpseaNo: String,
+    kjseaNo: String,
+  },
+  { _id: false }
+);
+
+const previousSchoolSchema = new mongoose.Schema(
+  {
+    category: { type: String, enum: ["new", "transfer"], default: "new" },
+    name: String,
+    code: String,
+    location: String,
+    lastClass: String,
+    lastYear: String,
+    transferDate: Date,
+    transferLetterNo: String,
+    assessmentNotes: String,
+  },
+  { _id: false }
+);
+
 const studentSchema = new mongoose.Schema(
   {
     user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, // optional — only if student has own login
@@ -11,19 +43,16 @@ const studentSchema = new mongoose.Schema(
     gender: { type: String, enum: ["male", "female"] },
 
     class: { type: mongoose.Schema.Types.ObjectId, ref: "Class", required: true },
-    stream: { type: String, trim: true }, // e.g. "East" — matches a stream name on the Class doc
+    stream: { type: String, trim: true },
 
     action: { type: String, enum: ["enrolled", "promoted", "repeated", "transferred", "graduated"] },
 
-    // Boarding assignment — null/undefined for day scholars or day-only schools
     dorm: { type: mongoose.Schema.Types.ObjectId, ref: "Dorm", default: null },
-
-    // Informational tag only — never grants any system permission
     displayRole: { type: String, trim: true, default: "" },
 
     guardians: [
       {
-        user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, // parent login, if created
+        user: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
         name: String,
         relationship: String,
         phone: String,
@@ -31,6 +60,9 @@ const studentSchema = new mongoose.Schema(
         isPrimaryContact: { type: Boolean, default: false },
       },
     ],
+
+    officialIdentifiers: { type: identifiersSchema, select: false },
+    previousSchool: { type: previousSchoolSchema, select: false },
 
     photoUrl: String, // Cloudinary
 
@@ -41,11 +73,9 @@ const studentSchema = new mongoose.Schema(
     },
 
     admissionDate: { type: Date, default: Date.now },
-    enrolledAcademicYear: String, // year string, matches School.academicYears[].year
-    // true when the admin picked a year other than the admission date's year
+    enrolledAcademicYear: String,
     admissionYearOverridden: { type: Boolean, default: false },
 
-    // history of class changes (promotions/repeats/transfers) for audit
     classHistory: [
       {
         class: { type: mongoose.Schema.Types.ObjectId, ref: "Class" },
@@ -62,5 +92,11 @@ const studentSchema = new mongoose.Schema(
 studentSchema.index({ class: 1, stream: 1 });
 studentSchema.index({ dorm: 1 });
 studentSchema.index({ dateOfBirth: 1 });
+
+// no two learners may share an official identifier (blank values are ignored)
+for (const key of ["upi", "birthCertEntryNo", "assessmentNo", "kpseaNo", "kjseaNo"]) {
+  const path = `officialIdentifiers.${key}`;
+  studentSchema.index({ [path]: 1 }, { unique: true, partialFilterExpression: { [path]: { $type: "string" } } });
+}
 
 export default mongoose.model("Student", studentSchema);
