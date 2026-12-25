@@ -23,6 +23,7 @@ import { getStudentStanding } from "../controllers/standingController.js";
 import {
   validateStudentImport, commitStudentImport, downloadStudentTemplate, importTeachers,
 } from "../controllers/importController.js";
+import { listExtraFields, detailsTemplate, importDetails } from "../controllers/studentDetailsController.js";
 import { exportStudents } from "../controllers/studentExportController.js";
 import { getStudentSubjects, addStudentElective, removeStudentElective } from "../controllers/subjectAssignmentController.js";
 import { getClassRoster } from "../controllers/rosterController.js";
@@ -67,6 +68,9 @@ router.get("/export", ...staff, exportStudents);
 router.get("/import/template", ...staff, downloadStudentTemplate);
 router.post("/import/validate", ...staff, uploadFile, validateStudentImport);
 router.post("/import/commit", ...staff, commitStudentImport);
+router.get("/import/fields", ...staff, listExtraFields);
+router.get("/import/details/template", ...staff, detailsTemplate);
+router.post("/import/details", ...staff, uploadFile, importDetails);
 router.post("/import/teachers", adminOnly, upload.single("file"), importTeachers);
 
 router.get("/", admissions, listStudents);
