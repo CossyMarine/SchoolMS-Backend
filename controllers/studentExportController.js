@@ -46,12 +46,13 @@ export const exportStudents = async (req, res) => {
     const school = await School.getConfig();
     const year = school.academicYears.find((y) => y.isCurrent)?.year || null;
 
-    let students = await Student.find(filter)
+    const query = Student.find(filter)
       .populate("class", "name level")
       .populate("dorm", "name")
       .sort({ lastName: 1, firstName: 1 })
-      .limit(MAX_EXPORT)
-      .lean();
+      .limit(MAX_EXPORT);
+    if (groups.has("admission")) query.select("+officialIdentifiers +previousSchool");
+    let students = await query.lean();
 
     const needFees = groups.has("fees") || fee === "owing" || fee === "cleared";
     const fees = new Map();
@@ -70,6 +71,8 @@ export const exportStudents = async (req, res) => {
     const g1 = (s) => s.guardians?.find((g) => g.isPrimaryContact) || s.guardians?.[0];
     const g2 = (s) => s.guardians?.find((g) => g !== g1(s));
     const feeOf = (s) => fees.get(String(s._id));
+    const id = (key) => (s) => s.officialIdentifiers?.[key] || "";
+    const prev = (key) => (s) => s.previousSchool?.[key] || "";
 
     // [header, width, group, value(student, forCsv)]
     const cols = [
@@ -86,6 +89,19 @@ export const exportStudents = async (req, res) => {
       ["Admission Date", 14, "admission", (s, csv) => (s.admissionDate ? (csv ? iso(s.admissionDate) : new Date(s.admissionDate)) : "")],
       ["Enrolled Year", 13, "admission", (s) => s.enrolledAcademicYear || ""],
       ["Role / Title", 18, "admission", (s) => s.displayRole || ""],
+      ["UPI", 16, "admission", id("upi")],
+      ["Legacy NEMIS No", 16, "admission", id("legacyNemisNo")],
+      ["KEMIS Registration", 18, "admission", (s) => cap(s.officialIdentifiers?.registrationStatus || "pending")],
+      ["KEMIS Verification", 18, "admission", (s) => cap(s.officialIdentifiers?.verificationStatus || "unverified")],
+      ["Birth Cert Entry No", 20, "admission", id("birthCertEntryNo")],
+      ["Birth Cert Serial No", 20, "admission", id("birthCertSerialNo")],
+      ["Assessment No", 16, "admission", id("assessmentNo")],
+      ["KPSEA No", 16, "admission", id("kpseaNo")],
+      ["KJSEA No", 16, "admission", id("kjseaNo")],
+      ["Previous School", 24, "admission", prev("name")],
+      ["Previous School Code", 20, "admission", prev("code")],
+      ["Previous Class", 16, "admission", prev("lastClass")],
+      ["Transfer Date", 14, "admission", (s) => iso(s.previousSchool?.transferDate)],
       ["Guardian Name", 22, "guardians", (s) => g1(s)?.name || ""],
       ["Guardian Relationship", 20, "guardians", (s) => g1(s)?.relationship || ""],
       ["Guardian Phone", 17, "guardians", (s) => g1(s)?.phone || ""],
