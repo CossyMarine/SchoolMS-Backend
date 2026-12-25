@@ -1,6 +1,7 @@
 import express from "express";
 import multer from "multer";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
+import { checkForeign } from "../Middlewares/checkForeign.js";
 import {
   listStudents, getStudent, getStudentStats,
   updateStudent, updateGuardians, changeStudentClass, archiveStudent,
@@ -12,6 +13,9 @@ import {
   getMedical, saveMedical, getForeign, saveForeign,
   listDocuments, pickDocument, uploadDocument, openDocument, reviewDocument,
 } from "../controllers/extrasController.js";
+import {
+  medicalStaff, searchForMedical, listMedicalStaff, setMedicalAccess,
+} from "../controllers/medicalAccessController.js";
 import { listDrafts, saveDraft, deleteDraft, getFollowUp } from "../controllers/followUpController.js";
 import { getStudentProfile } from "../controllers/studentProfileController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
@@ -26,7 +30,7 @@ import { getClassRoster } from "../controllers/rosterController.js";
 const router = express.Router();
 const admissions = checkPermission("admissions");
 const staff = [authorize("admin", "moderator"), admissions];
-const medical = authorize("admin");
+const adminOnly = authorize("admin");
 
 // 5 MB cap, spreadsheets only, with a readable error instead of a raw multer crash
 const upload = multer({
@@ -47,6 +51,11 @@ router.get("/me", getMyStudentRecords);
 router.get("/stats", admissions, getStudentStats);
 router.get("/roster", authorize("admin", "teacher"), getClassRoster); // keep above /:id
 
+// medical access (keep above /:id)
+router.get("/medical/search", medicalStaff, searchForMedical);
+router.get("/medical/staff", adminOnly, listMedicalStaff);
+router.put("/medical/staff/:userId", adminOnly, setMedicalAccess);
+
 // follow-up and drafts (keep above /:id)
 router.get("/follow-up", ...staff, getFollowUp);
 router.get("/drafts", ...staff, listDrafts);
@@ -58,7 +67,7 @@ router.get("/export", ...staff, exportStudents);
 router.get("/import/template", ...staff, downloadStudentTemplate);
 router.post("/import/validate", ...staff, uploadFile, validateStudentImport);
 router.post("/import/commit", ...staff, commitStudentImport);
-router.post("/import/teachers", authorize("admin"), upload.single("file"), importTeachers);
+router.post("/import/teachers", adminOnly, upload.single("file"), importTeachers);
 
 router.get("/", admissions, listStudents);
 router.get("/:id/insights", getStudentInsights); // ownership checked in the controller
@@ -66,7 +75,7 @@ router.get("/:id/standing", getStudentStanding); // ownership checked in the con
 router.get("/:id/profile", admissions, getStudentProfile);
 router.get("/:id/records", admissions, getRecords);
 router.get("/:id", admissions, getStudent);
-router.post("/", admissions, checkRecords, admitStudent);
+router.post("/", admissions, checkRecords, checkForeign, admitStudent);
 router.patch("/:id", admissions, updateStudent);
 router.patch("/:id/records", admissions, updateRecords);
 router.patch("/:id/admission", admissions, updateAdmission);
@@ -74,8 +83,8 @@ router.patch("/:id/guardians", admissions, updateGuardians);
 router.post("/:id/class-change", admissions, changeStudentClass);
 router.patch("/:id/archive", admissions, archiveStudent);
 
-router.get("/:id/medical", medical, getMedical);
-router.put("/:id/medical", medical, saveMedical);
+router.get("/:id/medical", medicalStaff, getMedical);
+router.put("/:id/medical", medicalStaff, saveMedical);
 router.get("/:id/foreign", admissions, getForeign);
 router.put("/:id/foreign", admissions, saveForeign);
 router.get("/:id/documents", admissions, listDocuments);
