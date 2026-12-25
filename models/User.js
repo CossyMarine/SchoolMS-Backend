@@ -29,9 +29,12 @@ const userSchema = new mongoose.Schema(
       settings: { type: Boolean, default: false },
     },
 
+    // learner medical records: granted by an admin to chosen staff, whatever their role
+    medicalAccess: { type: Boolean, default: false },
+
     isActive: { type: Boolean, default: true },
 
-    // Password reset — numeric code flow (kept from the existing pattern)
+    // Password reset — numeric code flow
     resetCode: { type: String, select: false },
     resetCodeExpires: { type: Date, select: false },
     resetCodeAttempts: { type: Number, default: 0, select: false },
