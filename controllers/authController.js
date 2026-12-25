@@ -6,6 +6,7 @@ import User from "../models/User.js";
 import Student from "../models/Student.js";
 import Teacher from "../models/Teacher.js";
 import { logAction } from "../models/AuditLog.js";
+import { phoneVariants } from "../utils/phone.js";
 
 const signToken = (userId) =>
   jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: "7d" });
@@ -24,9 +25,10 @@ export const findUserByIdentifier = async (identifier, select = "") => {
   const value = String(identifier || "").trim();
   if (!value) return null;
 
-  const direct = await User.findOne({
-    $or: [{ email: value.toLowerCase() }, { phone: value }],
-  }).select(select);
+  // an exact match wins over another spelling of the same number
+  const direct =
+    (await User.findOne({ $or: [{ email: value.toLowerCase() }, { phone: value }] }).select(select)) ||
+    (await User.findOne({ phone: { $in: phoneVariants(value) } }).select(select));
   if (direct) return direct;
 
   const teacher = await Teacher.findOne({ staffId: value }).select("user").lean();
