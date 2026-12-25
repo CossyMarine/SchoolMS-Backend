@@ -12,6 +12,7 @@ import {
   getMedical, saveMedical, getForeign, saveForeign,
   listDocuments, pickDocument, uploadDocument, openDocument, reviewDocument,
 } from "../controllers/extrasController.js";
+import { listDrafts, saveDraft, deleteDraft, getFollowUp } from "../controllers/followUpController.js";
 import { getStudentProfile } from "../controllers/studentProfileController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
 import { getStudentStanding } from "../controllers/standingController.js";
@@ -45,6 +46,12 @@ router.get("/next-admission-number", admissions, previewNextAdmissionNumber);
 router.get("/me", getMyStudentRecords);
 router.get("/stats", admissions, getStudentStats);
 router.get("/roster", authorize("admin", "teacher"), getClassRoster); // keep above /:id
+
+// follow-up and drafts (keep above /:id)
+router.get("/follow-up", ...staff, getFollowUp);
+router.get("/drafts", ...staff, listDrafts);
+router.post("/drafts", ...staff, saveDraft);
+router.delete("/drafts/:draftId", ...staff, deleteDraft);
 
 // import / export (keep above /:id)
 router.get("/export", ...staff, exportStudents);
