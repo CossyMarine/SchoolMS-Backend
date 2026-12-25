@@ -8,6 +8,10 @@ import {
 } from "../controllers/studentController.js";
 import { admitStudent, updateAdmission } from "../controllers/admissionController.js";
 import { checkRecords, getRecords, updateRecords } from "../controllers/recordsController.js";
+import {
+  getMedical, saveMedical, getForeign, saveForeign,
+  listDocuments, pickDocument, uploadDocument, openDocument, reviewDocument,
+} from "../controllers/extrasController.js";
 import { getStudentProfile } from "../controllers/studentProfileController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
 import { getStudentStanding } from "../controllers/standingController.js";
@@ -21,6 +25,7 @@ import { getClassRoster } from "../controllers/rosterController.js";
 const router = express.Router();
 const admissions = checkPermission("admissions");
 const staff = [authorize("admin", "moderator"), admissions];
+const medical = authorize("admin");
 
 // 5 MB cap, spreadsheets only, with a readable error instead of a raw multer crash
 const upload = multer({
@@ -61,6 +66,15 @@ router.patch("/:id/admission", admissions, updateAdmission);
 router.patch("/:id/guardians", admissions, updateGuardians);
 router.post("/:id/class-change", admissions, changeStudentClass);
 router.patch("/:id/archive", admissions, archiveStudent);
+
+router.get("/:id/medical", medical, getMedical);
+router.put("/:id/medical", medical, saveMedical);
+router.get("/:id/foreign", admissions, getForeign);
+router.put("/:id/foreign", admissions, saveForeign);
+router.get("/:id/documents", admissions, listDocuments);
+router.post("/:id/documents", admissions, pickDocument, uploadDocument);
+router.get("/:id/documents/:docId", admissions, openDocument);
+router.patch("/:id/documents/:docId", admissions, reviewDocument);
 
 router.get("/:id/subjects", admissions, getStudentSubjects);
 router.post("/:id/electives", admissions, addStudentElective);
