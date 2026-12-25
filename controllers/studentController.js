@@ -1,30 +1,37 @@
 // controllers/studentController.js
-import mongoose from "mongoose";
-import bcrypt from "bcryptjs";
 import Student from "../models/Student.js";
-import User from "../models/User.js";
 import Class from "../models/Class.js";
 import School from "../models/School.js";
 import Dorm from "../models/Dorm.js";
 import Counter from "../models/Counter.js";
 import FeeInvoice from "../models/FeeInvoice.js";
-import Attendance from "../models/Attendance.js";
-import Exam from "../models/Exam.js";
-import Result from "../models/Result.js";
 import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumber.js";
-import { computeGrade } from "../utils/grading.js";
 import { logAction } from "../models/AuditLog.js";
 import { billNewStudents } from "./feeStructureController.js";
+import { cleanGuardians, linkParentAccounts } from "../utils/guardians.js";
 
 const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
-const ATT_WINDOW_DAYS = 90;
+const GENDERS = ["male", "female"];
 const LIST_LIMIT = 1000;
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const r1 = (n) => Math.round(n * 10) / 10;
+const text = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+const bad = (message) => ({ status: 400, message });
 
 // Streams may be stored as plain strings or as objects with a name field
 const streamNames = (c) => (c.streams || []).map((s) => (typeof s === "string" ? s : s.name));
+
+// "" / undefined -> undefined; otherwise a real date that isn't in the future
+function parseDob(value) {
+  if (!value) return undefined;
+  const day = String(value).slice(0, 10);
+  const date = new Date(`${day}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
+    throw bad("Date of birth is not a valid date");
+  }
+  if (date > new Date()) throw bad("Date of birth cannot be in the future");
+  return date;
+}
 
 const currentAcademicYear = async () => {
   const school = await School.getConfig();
@@ -63,7 +70,8 @@ async function resolveGenderAndDorm(school, body) {
   if (genderMode === "allMale") gender = "male";
   else if (genderMode === "allFemale") gender = "female";
   else {
-    if (!body.gender) throw { status: 400, message: "Gender is required for this school's admission settings" };
+    if (!body.gender) throw bad("Gender is required for this school's admission settings");
+    if (!GENDERS.includes(body.gender)) throw bad("Gender must be male or female");
     gender = body.gender;
   }
 
@@ -72,20 +80,15 @@ async function resolveGenderAndDorm(school, body) {
   if (dormMode === "single") {
     const soleDorm = await Dorm.findOne({ isActive: true }).sort({ createdAt: 1 });
     if (!soleDorm) {
-      throw {
-        status: 400,
-        message: "No dorm has been set up yet — add the school's dorm in Admissions Settings first",
-      };
+      throw bad("No dorm has been set up yet — add the school's dorm in Admissions Settings first");
     }
     dorm = soleDorm._id;
   } else if (dormMode === "multiple") {
     if (body.dormId) {
       const chosenDorm = await Dorm.findById(body.dormId);
-      if (!chosenDorm || !chosenDorm.isActive) {
-        throw { status: 400, message: "Selected dorm is invalid or inactive" };
-      }
+      if (!chosenDorm || !chosenDorm.isActive) throw bad("Selected dorm is invalid or inactive");
       if (chosenDorm.genderRestriction !== "any" && chosenDorm.genderRestriction !== gender) {
-        throw { status: 400, message: `"${chosenDorm.name}" does not accept ${gender} students` };
+        throw bad(`"${chosenDorm.name}" does not accept ${gender} students`);
       }
       dorm = chosenDorm._id;
     }
@@ -115,65 +118,43 @@ export const previewNextAdmissionNumber = async (req, res) => {
 // POST /api/students — single admission
 export const admitStudent = async (req, res) => {
   try {
-    const {
-      firstName,
-      lastName,
-      dateOfBirth,
-      classId,
-      stream,
-      displayRole,
-      admissionNumber: manualAdmissionNumber, // optional — school's own numbering
-      academicYear,
-      guardians, // [{ name, relationship, phone, email, isPrimaryContact, createLogin }]
-    } = req.body;
+    const { classId, stream, displayRole, academicYear } = req.body;
+    const firstName = text(req.body.firstName);
+    const lastName = text(req.body.lastName);
 
     if (!firstName || !lastName || !classId || !academicYear) {
       return res.status(400).json({ message: "Missing required admission fields" });
     }
 
+    // validate everything before an admission number is used up
+    const dateOfBirth = parseDob(req.body.dateOfBirth);
+    const guardians = cleanGuardians(req.body.guardians);
+    if (!guardians.some((g) => g.name && g.phone)) {
+      throw bad("At least one guardian with a name and phone number is required");
+    }
+
     const classDoc = await Class.findById(classId);
-    if (!classDoc) return res.status(400).json({ message: "Invalid class" });
+    if (!classDoc) throw bad("Invalid class");
     if (stream && !streamNames(classDoc).includes(stream)) {
-      return res.status(400).json({ message: `Stream "${stream}" does not exist on ${classDoc.name}` });
+      throw bad(`Stream "${stream}" does not exist on ${classDoc.name}`);
     }
     if (classDoc.streams.length > 0 && !stream) {
-      return res.status(400).json({ message: `${classDoc.name} has streams — a stream must be selected` });
+      throw bad(`${classDoc.name} has streams — a stream must be selected`);
     }
 
     const school = await School.getConfig();
+    if (!school.academicYears.some((y) => y.year === academicYear)) {
+      throw bad("Academic year is not configured for this school");
+    }
     const { gender, dorm } = await resolveGenderAndDorm(school, req.body);
 
-    let admissionNumber = manualAdmissionNumber?.trim();
+    let admissionNumber = text(req.body.admissionNumber); // optional — school's own numbering
     if (admissionNumber) {
-      const exists = await Student.findOne({ admissionNumber });
-      if (exists) return res.status(409).json({ message: "Admission number already in use" });
+      if (await Student.exists({ admissionNumber })) {
+        return res.status(409).json({ message: "Admission number already in use" });
+      }
     } else {
       admissionNumber = await generateAdmissionNumber(school, academicYear);
-    }
-
-    // Optionally create parent logins for guardians
-    const guardianDocs = [];
-    for (const g of guardians || []) {
-      let parentUser = null;
-      if (g.createLogin && (g.email || g.phone)) {
-        const tempPassword = Math.random().toString(36).slice(-8);
-        parentUser = await User.create({
-          fullName: g.name,
-          email: g.email?.toLowerCase(),
-          phone: g.phone,
-          password: await bcrypt.hash(tempPassword, 10),
-          role: "parent",
-        });
-        // TODO: send tempPassword to guardian via SMS/email once messaging module exists
-      }
-      guardianDocs.push({
-        user: parentUser?._id,
-        name: g.name,
-        relationship: g.relationship,
-        phone: g.phone,
-        email: g.email,
-        isPrimaryContact: !!g.isPrimaryContact,
-      });
     }
 
     const student = await Student.create({
@@ -185,27 +166,36 @@ export const admitStudent = async (req, res) => {
       class: classId,
       stream,
       dorm,
-      displayRole: displayRole?.trim() || "",
-      guardians: guardianDocs,
+      displayRole: text(displayRole),
+      guardians: guardians.map(({ createLogin, ...g }) => g),
       enrolledAcademicYear: academicYear,
       classHistory: [{ class: classId, stream, academicYear, action: "enrolled" }],
     });
+
+    // logins come after the student exists, so a failure here loses nothing
+    const { docs, warnings } = await linkParentAccounts(guardians);
+    if (docs.some((g) => g.user)) {
+      student.guardians = docs;
+      await student.save();
+    }
 
     await logAction({
       actor: req.user,
       action: "STUDENT_ADMITTED",
       targetType: "Student",
       targetId: student._id,
-      details: { admissionNumber, class: classDoc.name },
+      details: { admissionNumber, class: classDoc.name, warnings },
       req,
     });
 
     const billing = await billNewStudents([student._id], req);
 
-    res.status(201).json({ student, billing });
+    res.status(201).json({ student, billing, warnings });
   } catch (err) {
-    const status = err.status || 500;
-    res.status(status).json({ message: err.message || "Admission failed", error: err.error });
+    if (err.code === 11000) {
+      return res.status(409).json({ message: "Admission number already in use" });
+    }
+    res.status(err.status || 500).json({ message: err.message || "Admission failed" });
   }
 };
 
@@ -303,37 +293,48 @@ export const getStudent = async (req, res) => {
   res.json({ student });
 };
 
-
 // PATCH /api/students/:id — core fields, dorm re-assignment, display role
 export const updateStudent = async (req, res) => {
   try {
     const student = await Student.findById(req.params.id);
     if (!student) return res.status(404).json({ message: "Student not found" });
 
-    const allowed = ["firstName", "lastName", "dateOfBirth", "gender", "photoUrl", "status", "displayRole"];
-    for (const field of allowed) {
-      if (req.body[field] !== undefined) student[field] = req.body[field];
+    for (const field of ["firstName", "lastName"]) {
+      if (req.body[field] === undefined) continue;
+      const value = text(req.body[field]);
+      if (!value) throw bad("First and last name cannot be blank");
+      student[field] = value;
     }
+    if (req.body.dateOfBirth !== undefined) {
+      student.dateOfBirth = parseDob(req.body.dateOfBirth) ?? null;
+    }
+    if (req.body.gender) {
+      if (!GENDERS.includes(req.body.gender)) throw bad("Gender must be male or female");
+      student.gender = req.body.gender;
+    }
+    if (req.body.status !== undefined) {
+      if (!STATUSES.includes(req.body.status)) throw bad("Invalid status");
+      student.status = req.body.status;
+    }
+    if (req.body.photoUrl !== undefined) student.photoUrl = req.body.photoUrl;
+    if (req.body.displayRole !== undefined) student.displayRole = text(req.body.displayRole);
 
     if (req.body.dormId !== undefined) {
       const school = await School.getConfig();
       const dormMode = school.admissionSettings?.dormMode || "none";
-      if (dormMode === "none") {
-        student.dorm = null;
-      } else if (!req.body.dormId) {
-        student.dorm = null; // explicitly cleared — day scholar
+      if (dormMode === "none" || !req.body.dormId) {
+        student.dorm = null; // no boarding, or explicitly a day scholar
       } else {
         const chosenDorm = await Dorm.findById(req.body.dormId);
-        if (!chosenDorm || !chosenDorm.isActive) {
-          return res.status(400).json({ message: "Selected dorm is invalid or inactive" });
-        }
+        if (!chosenDorm || !chosenDorm.isActive) throw bad("Selected dorm is invalid or inactive");
         if (chosenDorm.genderRestriction !== "any" && chosenDorm.genderRestriction !== student.gender) {
-          return res.status(400).json({ message: `"${chosenDorm.name}" does not accept ${student.gender} students` });
+          throw bad(`"${chosenDorm.name}" does not accept ${student.gender} students`);
         }
         student.dorm = chosenDorm._id;
       }
     }
 
+    const changed = student.modifiedPaths(); // names only, never the values
     await student.save();
 
     await logAction({
@@ -341,48 +342,26 @@ export const updateStudent = async (req, res) => {
       action: "STUDENT_UPDATED",
       targetType: "Student",
       targetId: student._id,
-      details: req.body,
+      details: { changed },
       req,
     });
 
     res.json({ student });
   } catch (err) {
-    res.status(500).json({ message: "Update failed", error: err.message });
+    res.status(err.status || 500).json({ message: err.status ? err.message : "Update failed" });
   }
 };
 
 // PATCH /api/students/:id/guardians  { guardians: [...] } — full replace
 export const updateGuardians = async (req, res) => {
   try {
-    const { guardians } = req.body;
     const student = await Student.findById(req.params.id);
     if (!student) return res.status(404).json({ message: "Student not found" });
 
-    const guardianDocs = [];
-    for (const g of guardians || []) {
-      let userId = g.user || null;
-      if (!userId && g.createLogin && (g.email || g.phone)) {
-        const tempPassword = Math.random().toString(36).slice(-8);
-        const parentUser = await User.create({
-          fullName: g.name,
-          email: g.email?.toLowerCase(),
-          phone: g.phone,
-          password: await bcrypt.hash(tempPassword, 10),
-          role: "parent",
-        });
-        userId = parentUser._id;
-      }
-      guardianDocs.push({
-        user: userId,
-        name: g.name,
-        relationship: g.relationship,
-        phone: g.phone,
-        email: g.email,
-        isPrimaryContact: !!g.isPrimaryContact,
-      });
-    }
+    const guardians = cleanGuardians(req.body.guardians, student.guardians);
+    const { docs, warnings } = await linkParentAccounts(guardians);
 
-    student.guardians = guardianDocs;
+    student.guardians = docs;
     await student.save();
 
     await logAction({
@@ -390,17 +369,17 @@ export const updateGuardians = async (req, res) => {
       action: "STUDENT_GUARDIANS_UPDATED",
       targetType: "Student",
       targetId: student._id,
-      details: { count: guardianDocs.length },
+      details: { count: docs.length, warnings },
       req,
     });
 
-    res.json({ student });
+    res.json({ student, warnings });
   } catch (err) {
-    res.status(500).json({ message: "Failed to update guardians", error: err.message });
+    res.status(err.status || 500).json({ message: err.status ? err.message : "Failed to update guardians" });
   }
 };
 
-// POST /api/students/:id/promote  { newClassId, newStream, academicYear, action }
+// POST /api/students/:id/class-change  { newClassId, newStream, academicYear, action }
 // action: "promoted" | "repeated" | "transferred"
 export const changeStudentClass = async (req, res) => {
   const { newClassId, newStream, academicYear, action } = req.body;
