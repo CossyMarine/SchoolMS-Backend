@@ -1,13 +1,14 @@
 // controllers/studentExportController.js
-// GET /api/students/export?search=&classId=&stream=&status=active|all|...&fee=owing|cleared&groups=admission,guardians,fees&format=xlsx|csv
-// Server-side so it is never cut off at the list limit. Column headers match the import template,
-// so an exported file can be re-imported (extra columns such as Age/Status are simply ignored).
+// GET /api/students/export?search=&classId=&stream=&status=active|all|...&fee=owing|cleared&groups=admission,guardians,fees&fields=ids.upi,...&format=xlsx|csv
+// Server-side so it is never cut off at the list limit. Official, previous school, foreign and medical
+// details are only included when picked one by one in `fields`.
 import mongoose from "mongoose";
 import ExcelJS from "exceljs";
 import Student from "../models/Student.js";
 import School from "../models/School.js";
 import FeeInvoice from "../models/FeeInvoice.js";
 import { logAction } from "../models/AuditLog.js";
+import { pickExtras, extraColumns } from "../utils/studentExtras.js";
 
 const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
 const MAX_EXPORT = 20000;
@@ -51,7 +52,8 @@ export const exportStudents = async (req, res) => {
       .populate("dorm", "name")
       .sort({ lastName: 1, firstName: 1 })
       .limit(MAX_EXPORT);
-    if (groups.has("admission")) query.select("+officialIdentifiers +previousSchool");
+    const picked = pickExtras(req.query.fields, req.user);
+    if (picked.some((f) => ["ids", "prev"].includes(f.group))) query.select("+officialIdentifiers +previousSchool");
     let students = await query.lean();
 
     const needFees = groups.has("fees") || fee === "owing" || fee === "cleared";
@@ -71,8 +73,6 @@ export const exportStudents = async (req, res) => {
     const g1 = (s) => s.guardians?.find((g) => g.isPrimaryContact) || s.guardians?.[0];
     const g2 = (s) => s.guardians?.find((g) => g !== g1(s));
     const feeOf = (s) => fees.get(String(s._id));
-    const id = (key) => (s) => s.officialIdentifiers?.[key] || "";
-    const prev = (key) => (s) => s.previousSchool?.[key] || "";
 
     // [header, width, group, value(student, forCsv)]
     const cols = [
@@ -89,19 +89,6 @@ export const exportStudents = async (req, res) => {
       ["Admission Date", 14, "admission", (s, csv) => (s.admissionDate ? (csv ? iso(s.admissionDate) : new Date(s.admissionDate)) : "")],
       ["Enrolled Year", 13, "admission", (s) => s.enrolledAcademicYear || ""],
       ["Role / Title", 18, "admission", (s) => s.displayRole || ""],
-      ["UPI", 16, "admission", id("upi")],
-      ["Legacy NEMIS No", 16, "admission", id("legacyNemisNo")],
-      ["KEMIS Registration", 18, "admission", (s) => cap(s.officialIdentifiers?.registrationStatus || "pending")],
-      ["KEMIS Verification", 18, "admission", (s) => cap(s.officialIdentifiers?.verificationStatus || "unverified")],
-      ["Birth Cert Entry No", 20, "admission", id("birthCertEntryNo")],
-      ["Birth Cert Serial No", 20, "admission", id("birthCertSerialNo")],
-      ["Assessment No", 16, "admission", id("assessmentNo")],
-      ["KPSEA No", 16, "admission", id("kpseaNo")],
-      ["KJSEA No", 16, "admission", id("kjseaNo")],
-      ["Previous School", 24, "admission", prev("name")],
-      ["Previous School Code", 20, "admission", prev("code")],
-      ["Previous Class", 16, "admission", prev("lastClass")],
-      ["Transfer Date", 14, "admission", (s) => iso(s.previousSchool?.transferDate)],
       ["Guardian Name", 22, "guardians", (s) => g1(s)?.name || ""],
       ["Guardian Relationship", 20, "guardians", (s) => g1(s)?.relationship || ""],
       ["Guardian Phone", 17, "guardians", (s) => g1(s)?.phone || ""],
@@ -114,12 +101,18 @@ export const exportStudents = async (req, res) => {
       ["Fee Status", 12, "fees", (s) => { const f = feeOf(s); return !f ? "No invoice" : f.balance > 0 ? "Owing" : "Cleared"; }],
     ].filter(([, , g]) => g === "base" || groups.has(g));
 
+    const extras = await extraColumns(students, picked);
+    cols.push(...extras.filter(([h]) => !cols.some(([x]) => x === h)));
+
     const stamp = new Date().toISOString().slice(0, 10);
     await logAction({
       actor: req.user,
       action: "STUDENTS_EXPORTED",
       targetType: "Student",
-      details: { count: students.length, format, status, classId: classId || null, fee: fee || null, groups: [...groups] },
+      details: {
+        count: students.length, format, status, classId: classId || null, fee: fee || null,
+        groups: [...groups], fields: picked.map((f) => f.id),
+      },
       req,
     });
 
@@ -150,7 +143,7 @@ export const exportStudents = async (req, res) => {
     cols.forEach(([h], i) => {
       const c = ws.getColumn(i + 1);
       if (h === "Date of Birth" || h === "Admission Date") c.numFmt = "dd/mm/yyyy";
-      if (h === "Guardian Phone" || h === "Guardian 2 Phone") c.numFmt = "@";
+      if (h === "Guardian Phone" || h === "Guardian 2 Phone" || h === "Emergency Contact Phone") c.numFmt = "@";
       if (h.startsWith("Fee ") && h !== "Fee Status") c.numFmt = "#,##0";
     });
     ws.views = [{ state: "frozen", ySplit: 1, xSplit: 3 }];
@@ -203,6 +196,7 @@ export const exportStudents = async (req, res) => {
       ["Status filter", status],
       ["Fee filter", fee || "none"],
       ["Search", search || "none"],
+      ["Extra details", picked.map((f) => f.label).join(", ") || "none"],
     ].forEach(([k, v]) => {
       const r = info.addRow([k, v]);
       r.getCell(1).font = { bold: true };
