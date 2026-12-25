@@ -7,6 +7,7 @@ import {
   getMyStudentRecords, previewNextAdmissionNumber,
 } from "../controllers/studentController.js";
 import { admitStudent, updateAdmission } from "../controllers/admissionController.js";
+import { checkRecords, getRecords, updateRecords } from "../controllers/recordsController.js";
 import { getStudentProfile } from "../controllers/studentProfileController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
 import { getStudentStanding } from "../controllers/standingController.js";
@@ -51,9 +52,11 @@ router.get("/", admissions, listStudents);
 router.get("/:id/insights", getStudentInsights); // ownership checked in the controller
 router.get("/:id/standing", getStudentStanding); // ownership checked in the controller
 router.get("/:id/profile", admissions, getStudentProfile);
+router.get("/:id/records", admissions, getRecords);
 router.get("/:id", admissions, getStudent);
-router.post("/", admissions, admitStudent);
+router.post("/", admissions, checkRecords, admitStudent);
 router.patch("/:id", admissions, updateStudent);
+router.patch("/:id/records", admissions, updateRecords);
 router.patch("/:id/admission", admissions, updateAdmission);
 router.patch("/:id/guardians", admissions, updateGuardians);
 router.post("/:id/class-change", admissions, changeStudentClass);
