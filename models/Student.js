@@ -14,19 +14,18 @@ const studentSchema = new mongoose.Schema(
     stream: { type: String, trim: true }, // e.g. "East" — matches a stream name on the Class doc
 
     action: { type: String, enum: ["enrolled", "promoted", "repeated", "transferred", "graduated"] },
-    
+
     // Boarding assignment — null/undefined for day scholars or day-only schools
     dorm: { type: mongoose.Schema.Types.ObjectId, ref: "Dorm", default: null },
 
-    // Informational tag only — "Class President", "Head Girl", etc. Never grants
-    // any system permission; purely a label shown on the student's profile.
+    // Informational tag only — never grants any system permission
     displayRole: { type: String, trim: true, default: "" },
 
     guardians: [
       {
         user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, // parent login, if created
         name: String,
-        relationship: String, // "Mother", "Father", "Guardian"
+        relationship: String,
         phone: String,
         email: String,
         isPrimaryContact: { type: Boolean, default: false },
@@ -43,6 +42,8 @@ const studentSchema = new mongoose.Schema(
 
     admissionDate: { type: Date, default: Date.now },
     enrolledAcademicYear: String, // year string, matches School.academicYears[].year
+    // true when the admin picked a year other than the admission date's year
+    admissionYearOverridden: { type: Boolean, default: false },
 
     // history of class changes (promotions/repeats/transfers) for audit
     classHistory: [
@@ -58,8 +59,8 @@ const studentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-studentSchema.index({ admissionNumber: 1 });
 studentSchema.index({ class: 1, stream: 1 });
 studentSchema.index({ dorm: 1 });
+studentSchema.index({ dateOfBirth: 1 });
 
 export default mongoose.model("Student", studentSchema);
