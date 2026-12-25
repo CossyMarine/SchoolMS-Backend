@@ -2,10 +2,11 @@ import express from "express";
 import multer from "multer";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import {
-  admitStudent, listStudents, getStudent, getStudentStats,
+  listStudents, getStudent, getStudentStats,
   updateStudent, updateGuardians, changeStudentClass, archiveStudent,
   getMyStudentRecords, previewNextAdmissionNumber,
 } from "../controllers/studentController.js";
+import { admitStudent, updateAdmission } from "../controllers/admissionController.js";
 import { getStudentProfile } from "../controllers/studentProfileController.js";
 import { getStudentInsights } from "../controllers/insightsController.js";
 import { getStudentStanding } from "../controllers/standingController.js";
@@ -53,6 +54,7 @@ router.get("/:id/profile", admissions, getStudentProfile);
 router.get("/:id", admissions, getStudent);
 router.post("/", admissions, admitStudent);
 router.patch("/:id", admissions, updateStudent);
+router.patch("/:id/admission", admissions, updateAdmission);
 router.patch("/:id/guardians", admissions, updateGuardians);
 router.post("/:id/class-change", admissions, changeStudentClass);
 router.patch("/:id/archive", admissions, archiveStudent);
