@@ -5,6 +5,7 @@ import Class from "../models/Class.js";
 import Student from "../models/Student.js";
 import School from "../models/School.js";
 import { logAction } from "../models/AuditLog.js";
+import { closeExited } from "../utils/closeExited.js";
 
 // GET /api/promotions/preview — shows what a run would do, changes nothing
 export const previewPromotion = async (req, res) => {
@@ -75,6 +76,9 @@ export const runPromotion = async (req, res) => {
       }
       results.push({ classId: cls._id, className: cls.name, outcome: "promoted", studentsMoved: movedTotal });
     }
+
+    // must run before the current year moves on
+    await closeExited(req.user);
 
     const school = await School.getConfig();
     if (school.academicYears.some((y) => y.year === toAcademicYear)) {
