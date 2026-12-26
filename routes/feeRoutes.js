@@ -9,7 +9,9 @@ import {
 import {
   listPayments, listSponsors, createSponsor, recordSponsorPayment, importPayments, sendFeeReminders,
 } from "../controllers/feeAdminController.js";
-import { assignSponsorship, removeSponsorship } from "../controllers/sponsorshipController.js";
+import {
+  assignSponsorship, removeSponsorship, resumeSponsorship, sponsorshipHistory,
+} from "../controllers/sponsorshipController.js";
 import {
   listAdjustments, requestAdjustment, reviewAdjustment, getLedgerChain,
 } from "../controllers/adjustmentController.js";
@@ -80,8 +82,10 @@ router.post("/payments/:id/reverse", authorize("admin"), reversePayment);
 router.get("/sponsors", checkPermission("fees"), listSponsors);
 router.post("/sponsors", ...feesAdmin, createSponsor);
 router.post("/sponsors/:id/payments", ...feesAdmin, recordSponsorPayment);
+router.get("/sponsorship/:studentId", checkPermission("fees"), sponsorshipHistory);
 router.put("/sponsorship/:studentId", ...feesAdmin, assignSponsorship);
 router.delete("/sponsorship/:studentId", ...feesAdmin, removeSponsorship);
+router.post("/sponsorship/:studentId/resume", ...feesAdmin, resumeSponsorship);
 
 router.post("/reminders", ...feesAdmin, sendFeeReminders);
 
