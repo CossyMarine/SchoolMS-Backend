@@ -1,6 +1,6 @@
 // models/FeeInvoice.js — one invoice per student per term
 import mongoose from "mongoose";
-import { applyCover } from "../utils/sponsorCover.js";
+import { applyCover, pickRecord, cmpPeriod } from "../utils/sponsorCover.js";
 
 const lineItemSchema = new mongoose.Schema(
   {
@@ -10,6 +10,7 @@ const lineItemSchema = new mongoose.Schema(
     amountExpected: { type: Number, required: true },
     amountPaid: { type: Number, default: 0 },
     sponsored: { type: Number, default: 0 }, // school-covered share, already taken off amountExpected
+    sponsorshipId: { type: mongoose.Schema.Types.ObjectId, ref: "Sponsorship" },
     // snapshot of the fee's breakdown for this term, e.g. Tuition 9,000 + Meals 3,000
     components: [{ name: String, amount: Number, _id: false }],
   },
@@ -26,6 +27,8 @@ const feeInvoiceSchema = new mongoose.Schema(
     totalExpected: { type: Number, default: 0 },
     totalPaid: { type: Number, default: 0 },
     balance: { type: Number, default: 0 },
+
+    sponsorCarry: { sponsorshipId: mongoose.Schema.Types.ObjectId, amount: Number },
 
     status: { type: String, enum: ["open", "cleared"], default: "open" },
   },
@@ -45,10 +48,31 @@ feeInvoiceSchema.methods.recalculate = function () {
 
 // School (internal) sponsorship applies itself every time an invoice is saved
 feeInvoiceSchema.pre("save", async function () {
-  const sp = await mongoose.model("Sponsorship")
-    .findOne({ student: this.student, type: "internal" }).session(this.$session()).lean();
-  if (!sp && !this.lineItems.some((li) => li.sponsored)) return;
-  applyCover(this, sp);
+  const session = this.$session();
+  const records = await mongoose.model("Sponsorship")
+    .find({ student: this.student, type: "internal" })
+    .sort({ createdAt: -1 }).session(session).lean();
+  if (!records.length && !this.lineItems.some((li) => li.sponsored)) return;
+
+  const sp = pickRecord(records, this);
+  let capLeft = Infinity;
+  let carryIn = 0;
+  if (sp && (sp.totalCap || sp.cover === "fixed")) {
+    const others = await this.constructor
+      .find({ student: this.student, _id: { $ne: this._id } }).session(session).lean();
+    const mine = (id) => String(id) === String(sp._id);
+    if (sp.totalCap) {
+      const used = others.flatMap((i) => i.lineItems)
+        .filter((li) => mine(li.sponsorshipId))
+        .reduce((t, li) => t + li.sponsored, 0);
+      capLeft = Math.max(0, sp.totalCap - used);
+    }
+    const prev = others
+      .filter((i) => cmpPeriod(i, this) < 0 && mine(i.sponsorCarry?.sponsorshipId))
+      .sort(cmpPeriod).pop();
+    carryIn = prev?.sponsorCarry.amount || 0;
+  }
+  applyCover(this, sp, { capLeft, carryIn });
   this.recalculate();
 });
 
