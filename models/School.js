@@ -39,24 +39,18 @@ const academicYearSchema = new mongoose.Schema(
 // might be a day school with no dorms, another a mixed boarding school, etc.
 const admissionSettingsSchema = new mongoose.Schema(
   {
-    // "askEachTime" -> admin picks male/female per student
-    // "allMale" / "allFemale" -> every admitted student is set to that gender automatically
-    genderMode: {
-      type: String,
-      enum: ["askEachTime", "allMale", "allFemale"],
-      default: "askEachTime",
-    },
-    // "none" -> no dorm assignment at all (day schools)
-    // "single" -> school has exactly one dorm, auto-assigned, no picker shown
-    // "multiple" -> admin picks from the Dorms list
-    dormMode: {
-      type: String,
-      enum: ["none", "single", "multiple"],
-      default: "none",
-    },
+    genderMode: { type: String, enum: ["askEachTime", "allMale", "allFemale"], default: "askEachTime" },
+    schoolMode: { type: String, enum: ["day", "boarding", "both"] },
+    dormAssignment: { type: String, enum: ["manual", "auto"], default: "manual" },
+    // kept in step with schoolMode for older code
+    dormMode: { type: String, enum: ["none", "single", "multiple"], default: "none" },
   },
   { _id: false }
 );
+
+admissionSettingsSchema.pre("validate", function () {
+  if (this.schoolMode) this.dormMode = this.schoolMode === "day" ? "none" : "multiple";
+});
 
 const schoolSchema = new mongoose.Schema(
   {
