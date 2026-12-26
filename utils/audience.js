@@ -15,8 +15,8 @@ export function inAudience(audience, student, sponsorType) {
   const match =
     (audience.classes || []).map(String).includes(String(student.class)) ||
     (audience.students || []).map(String).includes(String(student._id)) ||
-    (audience.boarding === "boarder" && !!student.dorm) ||
-    (audience.boarding === "day" && !student.dorm) ||
+    (audience.boarding === "boarder" && (student.boardingStatus ? student.boardingStatus === "boarder" : !!student.dorm)) ||
+    (audience.boarding === "day" && (student.boardingStatus ? student.boardingStatus === "day" : !student.dorm)) ||
     (audience.sponsorship || []).includes(sponsorType);
   return audience.mode === "only" ? match : !match;
 }
