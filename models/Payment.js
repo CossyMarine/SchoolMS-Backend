@@ -16,8 +16,8 @@ const paymentSchema = new mongoose.Schema(
     receiptNumber: { type: String, required: true, unique: true },
     student: { type: mongoose.Schema.Types.ObjectId, ref: "Student", required: true },
     amount: { type: Number, required: true },
-    method: { type: String, enum: ["mpesa", "cash", "bank", "cheque", "other", "sponsor", "bursary"], required: true },
-    bursarySource: String, // optional: who the bursary is from
+    method: { type: String, enum: ["mpesa", "cash", "bank", "cheque", "other", "sponsor", "bursary", "scholarship"], required: true },
+    bursarySource: String, // optional: who the bursary or scholarship is from
     reference: String,
     sponsor: { type: mongoose.Schema.Types.ObjectId, ref: "Sponsor" },
     paymentDate: { type: Date, default: Date.now },
