@@ -171,7 +171,7 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
 
   const filter = { status: "active" };
   if (studentIds) filter._id = { $in: studentIds };
-  const students = await Student.find(filter).select("class dorm").lean().session(session || null);
+    const students = await Student.find(filter).select("class dorm boardingStatus").lean().session(session || null);
   if (!students.length) return out;
 
   const [overrides, invoices] = await Promise.all([
