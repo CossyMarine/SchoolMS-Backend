@@ -1,4 +1,4 @@
-// controllers/feeAdminController.js — roster, ledger, sponsorship, bulk import, reminders
+// controllers/feeAdminController.js — roster, ledger, sponsors, bulk import, reminders
 import mongoose from "mongoose";
 import Student from "../models/Student.js";
 import FeeInvoice from "../models/FeeInvoice.js";
@@ -18,8 +18,8 @@ const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
    ROSTER — one row per active student with everything the Fees page needs.
    Fees are scoped to the current academic year (or `academicYear` if given).
    Sponsor maths:
-     pledge             = min(pledge, billed)
      sponsorPaid        = sponsor payments allocated to this year's invoices
+     pledge             = min(pledge, billed), never below sponsorPaid
      sponsorOutstanding = pledge - sponsorPaid
      parentDue          = billed - pledge - (paid - sponsorPaid)
 ===================================================================== */
@@ -38,7 +38,7 @@ export async function buildRoster({ academicYear, classId } = {}) {
       .sort({ admissionNumber: 1 })
       .lean(),
     FeeInvoice.find(yearFilter).select("student totalExpected totalPaid").lean(),
-    Sponsorship.find().populate("sponsor", "name").lean(),
+    Sponsorship.find({ type: "external", open: true }).populate("sponsor", "name").lean(),
     Payment.aggregate([
       { $match: { status: "completed" } },
       { $group: { _id: "$student", last: { $max: { $ifNull: ["$paymentDate", "$createdAt"] } } } },
@@ -72,8 +72,8 @@ export async function buildRoster({ academicYear, classId } = {}) {
     const id = String(s._id);
     const inv = invBy.get(id) || { billed: 0, paid: 0 };
     const sp = spBy.get(id);
-    const pledge = sp ? Math.min(sp.pledgeAmount, inv.billed) : 0;
     const sponsorPaid = Math.min(spPaidBy.get(id) || 0, inv.paid);
+    const pledge = Math.max(sp ? Math.min(sp.pledgeAmount, inv.billed) : 0, sponsorPaid);
     const parentPaid = inv.paid - sponsorPaid;
 
     return {
@@ -244,63 +244,8 @@ export const createSponsor = async (req, res) => {
   }
 };
 
-// PUT /api/fees/sponsorship/:studentId  { sponsorId, amount }
-export const assignSponsorship = async (req, res) => {
-  try {
-    const { studentId } = req.params;
-    const { sponsorId, amount } = req.body;
-    if (!mongoose.isValidObjectId(studentId) || !mongoose.isValidObjectId(sponsorId)) {
-      return res.status(400).json({ message: "Invalid student or sponsor" });
-    }
-
-    const [{ students }, sponsor] = await Promise.all([buildRoster(), Sponsor.findById(sponsorId)]);
-    const row = students.find((r) => r.id === studentId);
-    if (!row) return res.status(404).json({ message: "Student not found" });
-    if (!sponsor) return res.status(404).json({ message: "Sponsor not found" });
-    if (row.billed <= 0) return res.status(400).json({ message: "Generate invoices for this student first" });
-
-    const value = Math.round(Number(amount));
-    if (!(value > 0)) return res.status(400).json({ message: "Enter a pledge amount" });
-    const pledge = Math.min(value, row.billed);
-
-    if (row.sponsor && row.sponsor.id !== sponsorId && row.sponsorPaid > 0) {
-      return res.status(400).json({ message: "The current sponsor has already paid — reverse those receipts before switching sponsor" });
-    }
-    if (pledge < row.sponsorPaid) {
-      return res.status(400).json({ message: `Pledge is below what the sponsor has already paid (KES ${row.sponsorPaid.toLocaleString()})` });
-    }
-
-    await Sponsorship.findOneAndUpdate(
-      { student: studentId },
-      { sponsor: sponsorId, pledgeAmount: pledge, setBy: req.user._id },
-      { upsert: true, new: true }
-    );
-    await logAction({ actor: req.user, action: "SPONSORSHIP_SET", targetType: "Student", targetId: studentId, details: { sponsor: sponsor.name, pledge }, req });
-    res.json({ message: "Sponsorship saved" });
-  } catch (err) {
-    res.status(500).json({ message: "Failed to save sponsorship", error: err.message });
-  }
-};
-
-// DELETE /api/fees/sponsorship/:studentId
-export const removeSponsorship = async (req, res) => {
-  try {
-    const { students } = await buildRoster();
-    const row = students.find((r) => r.id === req.params.studentId);
-    if (!row) return res.status(404).json({ message: "Student not found" });
-    if (row.sponsorPaid > 0) {
-      return res.status(400).json({ message: "Sponsor already paid — reverse those receipts first" });
-    }
-    await Sponsorship.deleteOne({ student: req.params.studentId });
-    await logAction({ actor: req.user, action: "SPONSORSHIP_REMOVED", targetType: "Student", targetId: req.params.studentId, req });
-    res.json({ message: "Sponsorship removed" });
-  } catch (err) {
-    res.status(500).json({ message: "Failed to remove sponsorship", error: err.message });
-  }
-};
-
-// POST /api/fees/sponsors/:id/payments  { amount, reference?, paymentDate? }
-// One receipt per student, allocated in admission-number order.
+// POST /api/fees/sponsors/:id/payments  { amount, reference?, paymentDate?, rows? }
+// One receipt per student. Without rows, allocated in admission-number order.
 export const recordSponsorPayment = async (req, res) => {
   const session = await mongoose.startSession();
   try {
@@ -315,14 +260,24 @@ export const recordSponsorPayment = async (req, res) => {
     if (!sponsor) return res.status(404).json({ message: "Sponsor not found" });
 
     const { students } = await buildRoster();
-    const list = students
+    let list = students
       .filter((r) => r.sponsor?.id === sponsorId && r.sponsorOutstanding > 0)
       .sort((a, b) => a.admissionNumber.localeCompare(b.admissionNumber));
     const outstanding = sum(list, (r) => r.sponsorOutstanding);
-
     if (!outstanding) return res.status(400).json({ message: `${sponsor.name} has nothing outstanding` });
     if (total > outstanding) {
       return res.status(400).json({ message: `Amount exceeds outstanding KES ${outstanding.toLocaleString()}` });
+    }
+
+    // optional explicit split: [{ studentId, amount }]
+    if (Array.isArray(req.body.rows)) {
+      const wanted = new Map(req.body.rows.map((x) => [String(x.studentId), Math.round(Number(x.amount))]));
+      list = list.filter((r) => wanted.has(r.id));
+      const valid = list.length === wanted.size &&
+        list.every((r) => wanted.get(r.id) > 0 && wanted.get(r.id) <= r.sponsorOutstanding) &&
+        sum(list, (r) => wanted.get(r.id)) === total;
+      if (!valid) return res.status(400).json({ message: "Check the amount for each student" });
+      list = list.map((r) => ({ ...r, sponsorOutstanding: wanted.get(r.id) }));
     }
 
     const made = [];
