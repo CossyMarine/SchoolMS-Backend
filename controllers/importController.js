@@ -19,6 +19,7 @@ import { formatAdmission } from "../utils/admissionNumber.js";
 import { logAction } from "../models/AuditLog.js";
 import { billNewStudents } from "./feeStructureController.js";
 import { FIELDS, FIELD_KEYS, clean, norm, fieldForHeader, dobFromCell, validateStudentRows } from "../utils/studentImportRules.js";
+import { prepareImportBeds } from "../utils/dormAllocation.js";
 
 const MAX_ROWS = 2000;
 const NON_DATA_SHEETS = ["instructions", "lists", "example", "examples"];
@@ -260,6 +261,7 @@ export const commitStudentImport = async (req, res) => {
       };
     });
 
+     await prepareImportBeds(docs);
     await session.withTransaction(async () => {
       await Student.insertMany(docs, { session });
     });
