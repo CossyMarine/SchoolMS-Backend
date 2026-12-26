@@ -76,7 +76,7 @@ router.get("/import/details/template", ...staff, detailsTemplate);
 router.post("/import/details", ...staff, uploadFile, importDetails);
 router.post("/import/teachers", adminOnly, upload.single("file"), importTeachers);
 
-router.get("/", admissions, listStudents);
+router.get("/", admissions, closeExpired, listStudents);
 router.get("/:id/insights", getStudentInsights); // ownership checked in the controller
 router.get("/:id/standing", getStudentStanding); // ownership checked in the controller
 router.get("/:id/profile", admissions, getStudentProfile);
