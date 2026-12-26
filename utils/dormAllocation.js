@@ -49,3 +49,17 @@ export async function assertDormPlace(dormId, student) {
   }
   return dorm;
 }
+
+// insertMany skips save hooks, so imports are checked here
+export async function prepareImportBeds(docs) {
+  const dorms = await Dorm.find();
+  const counts = await occupancy();
+  for (const d of docs) {
+    d.boardingStatus = d.dorm ? "boarder" : "day";
+    if (!d.dorm) continue;
+    const dorm = dorms.find((x) => String(x._id) === String(d.dorm));
+    if (!dorm || !fits(dorm, d)) throw bad(`${d.admissionNumber}: that dorm does not take this learner`);
+    if (freeBeds(dorm, counts) < 1) throw bad(`${dorm.name} has no free bed for ${d.admissionNumber}`);
+    counts.set(String(dorm._id), (counts.get(String(dorm._id)) || 0) + 1);
+  }
+}
