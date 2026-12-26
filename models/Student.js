@@ -1,5 +1,6 @@
 // models/Student.js
 import mongoose from "mongoose";
+import { assertDormPlace } from "../utils/dormAllocation.js";
 
 const identifiersSchema = new mongoose.Schema(
   {
@@ -47,6 +48,7 @@ const studentSchema = new mongoose.Schema(
 
     action: { type: String, enum: ["enrolled", "promoted", "repeated", "transferred", "graduated"] },
 
+    boardingStatus: { type: String, enum: ["day", "boarder"] },
     dorm: { type: mongoose.Schema.Types.ObjectId, ref: "Dorm", default: null },
     displayRole: { type: String, trim: true, default: "" },
 
@@ -88,6 +90,17 @@ const studentSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// every save that changes the dorm is checked for gender, class and free beds
+studentSchema.pre("save", async function () {
+  if (!this.isModified("dorm")) return;
+  if (!this.dorm) {
+    if (!this.isModified("boardingStatus")) this.boardingStatus = "day";
+    return;
+  }
+  this.boardingStatus = "boarder";
+  await assertDormPlace(this.dorm, this);
+});
 
 studentSchema.index({ class: 1, stream: 1 });
 studentSchema.index({ dorm: 1 });
