@@ -8,6 +8,7 @@ import Student from "../models/Student.js";
 import FeeInvoice from "../models/FeeInvoice.js";
 import FeeStructure from "../models/FeeStructure.js";
 import Sponsorship from "../models/Sponsorship.js";
+import { sponsorTypes } from "../utils/sponsorCover.js";
 import { cleanAudience, inAudience, describeAudience } from "../utils/audience.js";
 import StudentFeeOverride from "../models/StudentFeeOverride.js";
 import { appendBlock } from "../models/LedgerBlock.js";
@@ -178,8 +179,8 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
     FeeInvoice.find({ academicYear: period.year, term: period.term, student: { $in: students.map((s) => s._id) } }).session(session || null),
   ]);
   const ov = new Map(overrides.map((o) => [`${o.student}|${o.fee}`, o.mode]));
-  const sponsorships = await Sponsorship.find().select("student type").lean().session(session || null);
-  const sponsorType = new Map(sponsorships.map((s) => [String(s.student), s.type || "external"]));
+  const sponsorships = await Sponsorship.find().sort({ createdAt: -1 }).lean().session(session || null);
+  const sponsorType = sponsorTypes(sponsorships, { academicYear: period.year, term: period.term });
   const inv = new Map(invoices.map((i) => [String(i.student), i]));
   const touched = new Set();
   const people = new Set();
