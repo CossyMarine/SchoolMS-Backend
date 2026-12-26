@@ -56,7 +56,8 @@ async function change(req, studentId, { from, kind, reason, data, preview }) {
       let touched = 0;
       for (const r of records) {
         const later = !has(r.stoppedAt) || cmpPeriod(r.stoppedAt, from) > 0;
-        if (!r.open && !later) continue;
+        const ended = has(r.endsAt) && cmpPeriod(r.endsAt, from) < 0;
+        if (!r.open && (!later || ended)) continue; // leave finished history untouched
         if (later) r.stoppedAt = from;
         Object.assign(r, { open: false, closedAt: new Date(), closedBy: req.user._id, closeKind: kind, closeReason: reason });
         await r.save({ session });
@@ -73,7 +74,7 @@ async function change(req, studentId, { from, kind, reason, data, preview }) {
         covered: i.lineItems.reduce((t, li) => t + (li.sponsored || 0), 0),
         parentPays: i.balance,
       }));
-      if (preview) throw new Preview();
+      if (preview) throw new Preview(); // rolls everything back
 
       await appendBlock({
         action: data ? "SPONSORSHIP_SET" : "SPONSORSHIP_REMOVED",
@@ -228,7 +229,7 @@ export const sponsorshipHistory = handle(async (req) => {
         cover: r.cover, value: r.value, totalCap: r.totalCap, pledgeAmount: r.pledgeAmount,
         startsAt: r.startsAt, endsAt: r.endsAt, stoppedAt: r.stoppedAt,
         reason: r.reason, setBy: r.setBy?.fullName, setAt: r.createdAt,
-        closedBy: r.closedBy?.fullName, closeReason: r.closeReason,
+        closedBy: r.closedBy?.fullName, closeReason: r.closeReason, closeKind: r.closeKind,
         terms, covered: terms.reduce((t, x) => t + x.amount, 0),
       };
     }),
