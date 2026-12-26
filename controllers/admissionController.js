@@ -6,6 +6,7 @@ import Dorm from "../models/Dorm.js";
 import { generateAdmissionNumber } from "../utils/admissionNumber.js";
 import { tidyName } from "../utils/studentImportRules.js";
 import { cleanGuardians, linkParentAccounts } from "../utils/guardians.js";
+import { schoolModeOf, occupancy, pickDorm, assertDormPlace } from "../utils/dormAllocation.js";
 import { logAction } from "../models/AuditLog.js";
 import { billNewStudents } from "./feeStructureController.js";
 
@@ -80,32 +81,31 @@ async function findDuplicates(fullName, dateOfBirth) {
     }));
 }
 
-async function resolveGenderAndDorm(school, body) {
-  const { genderMode, dormMode } = school.admissionSettings || {};
+function resolveGender(settings, body) {
+  if (settings.genderMode === "allMale") return "male";
+  if (settings.genderMode === "allFemale") return "female";
+  if (!["male", "female"].includes(body.gender)) throw bad("Select the learner's sex");
+  return body.gender;
+}
 
-  let gender;
-  if (genderMode === "allMale") gender = "male";
-  else if (genderMode === "allFemale") gender = "female";
-  else {
-    if (!["male", "female"].includes(body.gender)) throw bad("Select the learner's sex");
-    gender = body.gender;
+async function resolveBoarding(settings, body, learner) {
+  const mode = schoolModeOf(settings);
+  let boardingStatus = mode === "boarding" ? "boarder" : "day";
+  if (mode === "both") {
+    boardingStatus = body.boardingStatus || (body.dormId ? "boarder" : "day");
+    if (!["day", "boarder"].includes(boardingStatus)) throw bad("Choose Day or Boarding");
   }
+  if (boardingStatus === "day") return { boardingStatus, dorm: null };
 
-  let dorm = null;
-  if (dormMode === "single") {
-    const sole = await Dorm.findOne({ isActive: true }).sort({ createdAt: 1 });
-    if (!sole) throw bad("No dorm has been set up yet — add it in Admissions Settings first");
-    dorm = sole._id;
-  } else if (dormMode === "multiple" && body.dormId) {
-    const chosen = await Dorm.findById(body.dormId);
-    if (!chosen || !chosen.isActive) throw bad("Selected dorm is invalid or inactive");
-    if (chosen.genderRestriction !== "any" && chosen.genderRestriction !== gender) {
-      throw bad(`"${chosen.name}" does not accept ${gender} students`);
-    }
-    dorm = chosen._id;
+  if (settings.dormAssignment === "auto" || settings.dormMode === "single") {
+    const dorms = await Dorm.find({ isActive: true });
+    const picked = pickDorm(dorms, await occupancy(), learner);
+    if (!picked) throw bad("No free bed for this learner — add beds or another dorm");
+    return { boardingStatus, dorm: picked._id };
   }
-
-  return { gender, dorm };
+  if (!body.dormId) throw bad("Choose a dorm");
+  const chosen = await assertDormPlace(body.dormId, learner);
+  return { boardingStatus, dorm: chosen._id };
 }
 
 const fail = (res, err, fallback) => {
@@ -138,7 +138,9 @@ export const admitStudent = async (req, res) => {
 
     const school = await School.getConfig();
     const admissionYearOverridden = checkYear(school, academicYear, admissionDate);
-    const { gender, dorm } = await resolveGenderAndDorm(school, req.body);
+    const settings = school.admissionSettings || {};
+    const gender = resolveGender(settings, req.body);
+    const { boardingStatus, dorm } = await resolveBoarding(settings, req.body, { gender, class: classId });
 
     const duplicates = await findDuplicates(`${firstName} ${lastName}`, dateOfBirth);
     if (duplicates.length && !confirmDuplicate) {
@@ -162,6 +164,7 @@ export const admitStudent = async (req, res) => {
       gender,
       class: classId,
       stream: stream || undefined,
+      boardingStatus,
       dorm,
       displayRole: text(req.body.displayRole),
       guardians: guardians.map(({ createLogin, ...g }) => g),
