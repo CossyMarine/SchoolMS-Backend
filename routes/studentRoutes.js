@@ -27,6 +27,7 @@ import { listExtraFields, detailsTemplate, importDetails } from "../controllers/
 import { exportStudents } from "../controllers/studentExportController.js";
 import { getStudentSubjects, addStudentElective, removeStudentElective } from "../controllers/subjectAssignmentController.js";
 import { getClassRoster } from "../controllers/rosterController.js";
+import { exportGuardians } from "../controllers/guardianController.js";
 
 const router = express.Router();
 const admissions = checkPermission("admissions");
@@ -99,5 +100,7 @@ router.patch("/:id/documents/:docId", admissions, reviewDocument);
 router.get("/:id/subjects", admissions, getStudentSubjects);
 router.post("/:id/electives", admissions, addStudentElective);
 router.delete("/:id/electives/:subjectId", admissions, removeStudentElective);
+
+router.get("/guardians/export", ...staff, exportGuardians);
 
 export default router;
