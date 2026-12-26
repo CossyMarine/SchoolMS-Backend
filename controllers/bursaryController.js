@@ -1,4 +1,4 @@
-// controllers/bursaryController.js — one bursary or scholarship shared across one or more students
+// controllers/bursaryController.js — one bursary shared across one or more students
 import mongoose from "mongoose";
 import Student from "../models/Student.js";
 import Payment from "../models/Payment.js";
@@ -6,12 +6,12 @@ import { logAction } from "../models/AuditLog.js";
 import { allocateToOpenInvoices } from "../utils/allocatePayment.js";
 import { generateReceiptNumber } from "../utils/receiptNumber.js";
 
-// POST /api/fees/bursaries  { type?, total, source?, reference?, paymentDate?, rows: [{ studentId, amount }] }
+// POST /api/fees/bursaries  { total, source?, reference?, paymentDate?, rows: [{ studentId, amount }] }
 export const recordBursary = async (req, res) => {
   const session = await mongoose.startSession();
   try {
     const { type = "bursary", total, source, reference, paymentDate, rows } = req.body;
-    if (!["bursary", "scholarship"].includes(type)) throw new Error("Invalid award type");
+    if (type !== "bursary") throw new Error("Invalid award type");
     if (!Array.isArray(rows) || !rows.length || rows.length > 200) throw new Error("Pick between 1 and 200 students");
     if (new Set(rows.map((r) => r.studentId)).size !== rows.length) throw new Error("A student appears twice");
     if (rows.some((r) => !mongoose.isValidObjectId(r.studentId) || !(Number.isInteger(Number(r.amount)) && Number(r.amount) > 0))) {
