@@ -9,6 +9,7 @@ import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumb
 import { logAction } from "../models/AuditLog.js";
 import { billNewStudents } from "./feeStructureController.js";
 import { cleanGuardians, linkParentAccounts } from "../utils/guardians.js";
+import { closeExited } from "../utils/closeExited.js";
 
 const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
 const GENDERS = ["male", "female"];
@@ -336,6 +337,7 @@ export const updateStudent = async (req, res) => {
 
     const changed = student.modifiedPaths(); // names only, never the values
     await student.save();
+    await closeExited(req.user);
 
     await logAction({
       actor: req.user,
@@ -425,6 +427,7 @@ export const archiveStudent = async (req, res) => {
 
     const student = await Student.findByIdAndUpdate(req.params.id, { status }, { new: true });
     if (!student) return res.status(404).json({ message: "Student not found" });
+    await closeExited(req.user);
 
     await logAction({
       actor: req.user,
