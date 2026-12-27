@@ -42,6 +42,7 @@ const shape = (u, t) => ({
   phone: u.phone,
   isActive: u.isActive,
   permissions: u.permissions,
+  extraRoles: u.extraRoles || [],
   lastLoginAt: u.lastLoginAt,
   teacher: teacherInfo(t),
 });
@@ -206,6 +207,9 @@ export const updateStaff = async (req, res) => {
       user.moderatorTitle = undefined;
       user.permissions = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false]));
     }
+
+    // extra librarian access only belongs to teachers
+    if (nextRole !== "teacher") user.extraRoles = [];
 
     user.role = nextRole;
     await user.save();
