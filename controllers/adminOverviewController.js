@@ -56,7 +56,7 @@ export const getAdminOverview = async (req, res) => {
       Class.find().sort({ order: 1, name: 1 }).lean(),
       Student.find({ status: "active" }).select("admissionNumber firstName lastName class stream").lean(),
       Teacher.find({ isActive: true }).populate("user", "fullName").lean(),
-      User.find({ role: { $in: ["admin", "teacher", "librarian", "moderator"] } })
+      User.find({ role: { $in: ["admin", "teacher", "librarian", "moderator", "kitchen"] } })
         .select("fullName role moderatorTitle isActive")
         .sort({ role: 1, fullName: 1 })
         .lean(),
