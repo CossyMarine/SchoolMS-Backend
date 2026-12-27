@@ -378,7 +378,12 @@ const mealData = (b) => ({
 });
 
 export const addMeal = handle(async (req, res) => {
-  const meal = await KitchenMeal.create(mealData(req.body));
+  const data = mealData(req.body);
+  const old = await KitchenMeal.findOne({ name: data.name, isActive: false })
+    .collation({ locale: "en", strength: 2 });
+  const meal = old
+    ? await old.set({ ...data, isActive: true }).save()
+    : await KitchenMeal.create(data);
   await log(req, "MEAL_ADDED", "KitchenMeal", meal._id, { name: meal.name });
   res.status(201).json({ meal });
 });
