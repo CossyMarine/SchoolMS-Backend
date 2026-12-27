@@ -6,7 +6,7 @@ import {
 } from "../controllers/noticeController.js";
 
 const router = express.Router();
-router.use(protect, authorize("admin", "moderator", "teacher", "librarian", "kitchen"));
+router.use(protect, authorize("admin", "moderator", "teacher", "librarian", "kitchen", "gate"));
 
 router.get("/", listNotices);
 router.post("/", createNotice);
