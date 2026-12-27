@@ -6,11 +6,17 @@ import User from "../models/User.js";
 import Teacher from "../models/Teacher.js";
 import { logAction } from "../models/AuditLog.js";
 
-const STAFF_ROLES = ["admin", "teacher", "librarian", "moderator"];
+const STAFF_ROLES = ["admin", "teacher", "librarian", "moderator", "kitchen"];
 const PERMISSION_KEYS = [
   "admissions", "fees", "remedialFees", "messaging", "attendance",
   "results", "library", "staffManagement", "settings",
 ];
+// which roles may keep each extra dashboard
+const EXTRA_ROLE_HOLDERS = {
+  librarian: ["teacher"],
+  sports: ["teacher", "moderator", "librarian"],
+  kitchen: ["teacher", "moderator"],
+};
 
 const bad = (res, message, status = 400) => res.status(status).json({ message });
 const fail = (res, message, err) => res.status(500).json({ message, error: err.message });
@@ -208,9 +214,8 @@ export const updateStaff = async (req, res) => {
       user.permissions = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false]));
     }
 
-    // extra access: librarian stays teacher-only; sports suits any non-admin staff
-    user.extraRoles = (user.extraRoles || []).filter((r) =>
-      r === "sports" ? ["teacher", "moderator", "librarian"].includes(nextRole) : nextRole === "teacher");
+    // drop extra dashboards the new role can't hold
+    user.extraRoles = (user.extraRoles || []).filter((r) => EXTRA_ROLE_HOLDERS[r]?.includes(nextRole));
 
     user.role = nextRole;
     await user.save();
