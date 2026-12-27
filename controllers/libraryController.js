@@ -10,10 +10,11 @@ import Counter from "../models/Counter.js";
 import AuditLog, { logAction } from "../models/AuditLog.js";
 import { StockBatch, LibraryCharge, LibraryExpense } from "../models/LibraryRecords.js";
 
+/* ---------- HELPERS ---------- */
 export const isLibraryStaff = (u) =>
   ["admin", "librarian"].includes(u.role) ||
   (u.role === "moderator" && u.permissions?.library) ||
-  u.extraRoles?.includes("librarian");
+  (u.role === "teacher" && u.extraRoles?.includes("librarian"));
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const handle = (fn) => async (req, res) => {
@@ -26,17 +27,31 @@ const handle = (fn) => async (req, res) => {
 };
 const log = (req, action, targetType, targetId, details) =>
   logAction({ actor: req.user, req, action: `LIBRARY_${action}`, targetType, targetId,
-    details: { actedAs: isLibraryStaff(req.user) ? "librarian" : req.user.role, ...details } });
+    details: { actedAs: req.user.role === "teacher" ? "librarian" : req.user.role, ...details } });
 
 const checkId = (id) => mongoose.isValidObjectId(id) || fail("Invalid id");
 const amountOf = (v) => {
   const n = Number(v || 0);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : fail("Invalid amount");
 };
+const endOfDay = (d) => new Date(`${d}T23:59:59+03:00`);
+const startOfDay = (d) => new Date(`${d}T00:00:00+03:00`);
+const personName = (p) => p && (p.firstName ? `${p.firstName} ${p.lastName}` : p.user?.fullName);
+
+async function namesFor(ids) {
+  const [students, teachers] = await Promise.all([
+    Student.find({ _id: { $in: ids } }).select("firstName lastName").lean(),
+    Teacher.find({ _id: { $in: ids } }).populate("user", "fullName").lean(),
+  ]);
+  return new Map([...students, ...teachers].map((p) => [String(p._id), personName(p)]));
+}
+
 const parseRange = (text = "") => String(text).split(",").filter((p) => p.trim()).flatMap((p) => {
   const m = p.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
-  if (!m || +m[1] < 1 || +(m[2] || m[1]) < +m[1] || +(m[2] || m[1]) - +m[1] >= 2000) fail("Invalid copy numbers");
-  return Array.from({ length: +(m[2] || m[1]) - +m[1] + 1 }, (_, i) => +m[1] + i);
+  if (!m) fail("Invalid copy numbers");
+  const from = +m[1], to = +(m[2] || m[1]);
+  if (from < 1 || to < from || to - from >= 2000) fail("Invalid copy numbers");
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i);
 });
 
 async function sync(bookId) {
@@ -97,7 +112,7 @@ export const addBook = handle(async (req, res) => {
   if (data.classes?.length) data.gradeScope = "classes";
   if (await Book.exists({ title: data.title.trim(), author: data.author?.trim() || null, edition: data.edition?.trim() || null }))
     fail("This book is already registered. Add stock to it instead", 409);
-  const bookNumber = req.body.bookNumber?.trim() ||
+  const bookNumber = String(req.body.bookNumber || "").trim() ||
     `BK-${String(await Counter.nextSequence("library-book")).padStart(4, "0")}`;
   const book = await Book.create({ ...data, bookNumber });
   await log(req, "BOOK_ADDED", "Book", book._id, { title: book.title });
@@ -158,7 +173,6 @@ export const copyHistory = handle(async (req, res) => {
   res.json({ copy, issues, logs });
 });
 
-// repaired, found, written off, or lost/stolen from the shelf
 export const updateCopy = handle(async (req, res) => {
   checkId(req.params.id);
   const { status, condition, note } = req.body;
@@ -174,6 +188,18 @@ export const updateCopy = handle(async (req, res) => {
 });
 
 /* ---------- ISSUE, RENEW, RETURN ---------- */
+export const listBorrowers = handle(async (req, res) => {
+  const { type, classId, stream } = req.query;
+  if (type === "teacher") {
+    const list = await Teacher.find({ isActive: true }).populate("user", "fullName").lean();
+    return res.json({ borrowers: list.map((t) => ({ _id: t._id, name: personName(t), ref: t.staffId })) });
+  }
+  checkId(classId);
+  const list = await Student.find({ class: classId, status: "active", ...(stream && { stream: String(stream) }) })
+    .select("firstName lastName admissionNumber").sort({ firstName: 1 }).lean();
+  res.json({ borrowers: list.map((s) => ({ _id: s._id, name: personName(s), ref: s.admissionNumber })) });
+});
+
 export const issueBook = handle(async (req, res) => {
   const { bookId, borrowerType, dueDate, copyCodes } = req.body;
   const ids = [...new Set((req.body.borrowerIds || []).map(String))];
@@ -181,8 +207,8 @@ export const issueBook = handle(async (req, res) => {
   [bookId, ...ids].forEach(checkId);
   if (copyCodes?.length && (copyCodes.length !== ids.length || ids.length !== req.body.borrowerIds.length))
     fail("Give one copy code per borrower");
-  const due = new Date(dueDate);
-  if (!dueDate || Number.isNaN(+due) || due < new Date().setHours(0, 0, 0, 0)) fail("Invalid due date");
+  const due = endOfDay(dueDate);
+  if (Number.isNaN(+due) || due < new Date()) fail("Invalid due date");
 
   const book = await Book.findById(bookId);
   if (!book || book.status !== "active") fail("Book not available", 404);
@@ -216,8 +242,8 @@ export const issueBook = handle(async (req, res) => {
 export const renewBook = handle(async (req, res) => {
   checkId(req.params.id);
   const issue = await BookIssue.findOne({ _id: req.params.id, status: "issued" });
-  const to = new Date(req.body.dueDate);
   if (!issue) fail("Loan not found", 404);
+  const to = endOfDay(req.body.dueDate);
   if (!(to > issue.dueDate && to > new Date())) fail("New due date must be later");
   issue.renewals.push({ from: issue.dueDate, to, by: req.user._id, at: new Date() });
   issue.dueDate = to;
@@ -262,7 +288,6 @@ export const listOutstanding = handle(async (req, res) => {
   }) });
 });
 
-// loans, charges and clearance for one borrower (feeds the student dashboard)
 export const getBorrowerHistory = handle(async (req, res) => {
   const { borrowerType, borrowerId: borrower } = req.params;
   checkId(borrower);
@@ -275,10 +300,12 @@ export const getBorrowerHistory = handle(async (req, res) => {
   res.json({ issues, charges, balance, booksOut, cleared: !booksOut && balance <= 0 });
 });
 
-/* ---------- CHARGES, EXPENSES, ACCESS ---------- */
+/* ---------- CHARGES AND EXPENSES ---------- */
 export const listCharges = handle(async (req, res) => {
   const filter = req.query.status ? { status: String(req.query.status) } : {};
-  res.json({ charges: await LibraryCharge.find(filter).sort({ createdAt: -1 }).limit(500) });
+  const charges = await LibraryCharge.find(filter).sort({ createdAt: -1 }).limit(500).lean();
+  const names = await namesFor(charges.map((c) => c.borrower));
+  res.json({ charges: charges.map((c) => ({ ...c, name: names.get(String(c.borrower)) || "Unknown" })) });
 });
 
 export const addCharge = handle(async (req, res) => {
@@ -328,7 +355,7 @@ export const addExpense = handle(async (req, res) => {
   res.status(201).json({ expense });
 });
 
-// admin ticks "also librarian" for a teacher
+/* ---------- ACCESS, ACTIVITY, STOCKTAKE, REPORT ---------- */
 export const setTeacherLibrarian = handle(async (req, res) => {
   checkId(req.params.userId);
   const on = req.body.librarian === true;
@@ -337,4 +364,64 @@ export const setTeacherLibrarian = handle(async (req, res) => {
   if (!user) fail("Teacher not found", 404);
   await log(req, on ? "ACCESS_GRANTED" : "ACCESS_REMOVED", "User", user._id, { name: user.fullName });
   res.json({ user });
+});
+
+export const logSwitch = handle(async (req, res) => {
+  await log(req, "DASHBOARD_SWITCH", "User", req.user._id, { to: req.body.to === "teacher" ? "teacher" : "librarian" });
+  res.json({ ok: true });
+});
+
+export const listActivity = handle(async (req, res) => {
+  const { from, to } = req.query;
+  const filter = { action: /^LIBRARY_/ };
+  if (from || to) filter.createdAt = { ...(from && { $gte: startOfDay(from) }), ...(to && { $lte: endOfDay(to) }) };
+  const logs = await AuditLog.find(filter).sort({ createdAt: -1 }).limit(500).lean();
+  const names = await namesFor(logs.flatMap((l) => l.details?.borrowers || []));
+  for (const l of logs) if (l.details?.borrowers)
+    l.details.borrowers = l.details.borrowers.map((id) => names.get(String(id)) || "Unknown");
+  res.json({ logs });
+});
+
+export const stocktake = handle(async (req, res) => {
+  const { bookId } = req.body;
+  if (bookId) checkId(bookId);
+  const scanned = new Set((req.body.codes || []).map((c) => String(c).trim().toUpperCase()).filter(Boolean));
+  if (!scanned.size) fail("Scan at least one copy");
+  const copies = await BookCopy.find(bookId ? { book: bookId } : {}).select("code status").lean();
+  const onShelf = ["available", "damaged", "repair"];
+  const known = new Set(copies.map((c) => c.code));
+  const result = {
+    scanned: scanned.size,
+    missing: copies.filter((c) => onShelf.includes(c.status) && !scanned.has(c.code)).map((c) => c.code),
+    unexpected: copies.filter((c) => !onShelf.includes(c.status) && scanned.has(c.code)).map((c) => `${c.code} (${c.status})`),
+    unknown: [...scanned].filter((c) => !known.has(c)),
+  };
+  await log(req, "STOCKTAKE", "Book", bookId, { ...result, codes: result.missing });
+  res.json(result);
+});
+
+export const report = handle(async (req, res) => {
+  const { from, to } = req.query;
+  const start = from ? startOfDay(from) : new Date(0);
+  const end = to ? endOfDay(to) : new Date();
+  const range = { $gte: start, $lte: end };
+  const inside = (d) => d >= start && d <= end;
+  const [copies, stock, charges, expenses] = await Promise.all([
+    BookCopy.aggregate([{ $group: { _id: "$status", n: { $sum: 1 } } }]),
+    StockBatch.find({ createdAt: range }).lean(),
+    LibraryCharge.find().lean(),
+    LibraryExpense.find({ date: range }).lean(),
+  ]);
+  const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
+  const rows = [
+    ...copies.map((c) => [`Copies now: ${c._id}`, c.n]),
+    ...["purchase", "government", "donation", "existing", "replacement"].map((s) =>
+      [`Copies received: ${s}`, sum(stock.filter((b) => b.source === s), (b) => b.copies)]),
+    ["Stock purchases (KES)", sum(stock, (b) => b.total)],
+    ["Other expenses (KES)", sum(expenses, (e) => e.amount)],
+    ["Charges raised (KES)", sum(charges.filter((c) => inside(c.createdAt)), (c) => c.amount)],
+    ["Charges collected (KES)", sum(charges.flatMap((c) => c.payments || []).filter((p) => inside(p.at)), (p) => p.amount)],
+    ["Waived (KES)", sum(charges.filter((c) => c.status === "waived" && inside(c.updatedAt)), (c) => c.amount - c.paid)],
+  ];
+  res.json({ rows });
 });
