@@ -6,7 +6,7 @@ import User from "../models/User.js";
 import Teacher from "../models/Teacher.js";
 import { logAction } from "../models/AuditLog.js";
 
-const STAFF_ROLES = ["admin", "teacher", "librarian", "moderator", "kitchen"];
+const STAFF_ROLES = ["admin", "teacher", "librarian", "moderator", "kitchen", "gate"];
 const PERMISSION_KEYS = [
   "admissions", "fees", "remedialFees", "messaging", "attendance",
   "results", "library", "staffManagement", "settings",
@@ -16,6 +16,7 @@ const EXTRA_ROLE_HOLDERS = {
   librarian: ["teacher"],
   sports: ["teacher", "moderator", "librarian"],
   kitchen: ["teacher", "moderator"],
+  gate: ["teacher", "moderator"],
 };
 
 const bad = (res, message, status = 400) => res.status(status).json({ message });
