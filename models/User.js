@@ -10,12 +10,12 @@ const userSchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: ["admin", "teacher", "student", "parent", "librarian", "moderator", "kitchen"],
+      enum: ["admin", "teacher", "student", "parent", "librarian", "moderator", "kitchen", "gate"],
       required: true,
     },
 
     // extra dashboards a staff member can switch to
-    extraRoles: [{ type: String, enum: ["librarian", "sports", "kitchen"] }],
+    extraRoles: [{ type: String, enum: ["librarian", "sports", "kitchen", "gate"] }],
 
     // Moderator = Deputy Principal / DOS / Secretary / Bursar / any custom staff role.
     // Title is free text; access is controlled entirely by `permissions`.
