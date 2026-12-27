@@ -36,7 +36,13 @@ export const SportMove = make("SportMove", {
   balance: { inStore: Number, issuedOut: Number, damaged: Number },
   issue: ref("SportIssue"), charge: ref("SportCharge"),
   person: String, note: String, by: ref("User"), byName: String,
-}, (s) => s.index({ item: 1, createdAt: -1 }));
+  reverses: ref("SportMove"),
+}, (s) => {
+  s.index({ item: 1, createdAt: -1 });
+  s.index({ issue: 1 });
+  // a row can only be reversed once
+  s.index({ reverses: 1 }, { unique: true, partialFilterExpression: { reverses: { $type: "objectId" } } });
+});
 
 export const SportIssue = make("SportIssue", {
   ...borrower,
@@ -58,7 +64,7 @@ export const SportCharge = make("SportCharge", {
   amount: { type: Number, required: true, min: 0 },
   replaceQty: count,
   balance: { type: Number, required: true, min: 0 },
-  status: { type: String, enum: ["open", "partial", "settled", "waived"], default: "open" },
+  status: { type: String, enum: ["open", "partial", "settled", "waived", "void"], default: "open" },
   entries: [{
     kind: { type: String, enum: ["cash", "replacement", "waiver"] },
     value: Number, qty: Number, method: String, reference: String, reason: String,
