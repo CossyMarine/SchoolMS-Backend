@@ -1,59 +1,43 @@
-// routes/libraryRoutes.js
 import express from "express";
-import mongoose from "mongoose";
-import { protect } from "../Middlewares/auth.js";
+import { protect, authorize } from "../Middlewares/auth.js";
 import Student from "../models/Student.js";
 import Teacher from "../models/Teacher.js";
-import {
-  addBook, listBooks, updateBook,
-  issueBook, returnBook, listOutstanding, getBorrowerHistory,
-} from "../controllers/libraryController.js";
+import * as c from "../controllers/libraryController.js";
 
 const router = express.Router();
-router.use(protect);
+router.use(protect, (req, res, next) => { req.body ||= {}; next(); });
 
-// Admin, librarian, or a moderator who has the library permission
-const isLibraryStaff = (u) =>
-  u.role === "admin" ||
-  u.role === "librarian" ||
-  (u.role === "moderator" && u.permissions?.library === true);
+const staff = (req, res, next) => c.isLibraryStaff(req.user)
+  ? next() : res.status(403).json({ message: "You don't have access to this module" });
 
-const libraryStaff = (req, res, next) =>
-  isLibraryStaff(req.user)
-    ? next()
-    : res.status(403).json({ message: "You don't have access to this module" });
-
-// Staff can see anyone's history; students/parents/teachers only their own
-const canViewBorrowerHistory = async (req, res, next) => {
-  const u = req.user;
+const ownOrStaff = async (req, res, next) => {
   const { borrowerType, borrowerId } = req.params;
-
-  if (isLibraryStaff(u)) return next();
-  if (!mongoose.isValidObjectId(borrowerId)) return res.status(400).json({ message: "Invalid borrower" });
-
-  if (borrowerType === "student" && ["student", "parent"].includes(u.role)) {
-    const owns = await Student.exists({
-      _id: borrowerId,
-      $or: [{ user: u._id }, { "guardians.user": u._id }],
-    });
-    if (owns) return next();
-  }
-
-  if (borrowerType === "teacher" && u.role === "teacher") {
-    const owns = await Teacher.exists({ _id: borrowerId, user: u._id });
-    if (owns) return next();
-  }
-
-  return res.status(403).json({ message: "You don't have access to this record" });
+  const u = req.user;
+  if (!["student", "teacher"].includes(borrowerType)) return res.status(400).json({ message: "Invalid borrower" });
+  if (c.isLibraryStaff(u)) return next();
+  const owns = borrowerType === "student"
+    ? await Student.exists({ _id: borrowerId, $or: [{ user: u._id }, { "guardians.user": u._id }] })
+    : await Teacher.exists({ _id: borrowerId, user: u._id });
+  return owns ? next() : res.status(403).json({ message: "You don't have access to this record" });
 };
 
-router.get("/books", listBooks); // catalogue is readable by any signed-in user
-router.post("/books", libraryStaff, addBook);
-router.patch("/books/:id", libraryStaff, updateBook);
-
-router.post("/issue", libraryStaff, issueBook);
-router.patch("/issue/:id/return", libraryStaff, returnBook);
-router.get("/outstanding", libraryStaff, listOutstanding);
-router.get("/borrower/:borrowerType/:borrowerId", canViewBorrowerHistory, getBorrowerHistory);
+router.get("/books", c.listBooks);
+router.post("/books", staff, c.addBook);
+router.patch("/books/:id", staff, c.updateBook);
+router.post("/books/:id/stock", staff, c.addStock);
+router.get("/books/:id/copies", staff, c.listCopies);
+router.get("/copies/:id", staff, c.copyHistory);
+router.patch("/copies/:id", staff, c.updateCopy);
+router.post("/issue", staff, c.issueBook);
+router.patch("/issue/:id/renew", staff, c.renewBook);
+router.patch("/issue/:id/return", staff, c.returnBook);
+router.get("/outstanding", staff, c.listOutstanding);
+router.get("/charges", staff, c.listCharges);
+router.post("/charges", staff, c.addCharge);
+router.patch("/charges/:id", staff, c.settleCharge);
+router.get("/expenses", staff, c.listExpenses);
+router.post("/expenses", staff, c.addExpense);
+router.patch("/staff/:userId", authorize("admin"), c.setTeacherLibrarian);
+router.get("/borrower/:borrowerType/:borrowerId", ownOrStaff, c.getBorrowerHistory);
 
 export default router;
