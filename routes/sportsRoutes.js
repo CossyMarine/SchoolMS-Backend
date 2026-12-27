@@ -26,23 +26,28 @@ const ownOrStaff = async (req, res, next) => {
   return owns ? next() : deny(res);
 };
 
+// store
 router.get("/items", staff, c.listItems);
 router.post("/items", staff, c.addStock);
 router.patch("/items/:id", staff, c.updateItem);
 router.post("/items/:id/adjust", staff, c.adjustItem);
 router.get("/moves", staff, c.listMoves);
+router.post("/moves/:id/reverse", admin, c.reverseReturn);
 
+// issue and return
 router.get("/borrowers", staff, c.listBorrowers);
 router.get("/issues", staff, c.listIssues);
 router.post("/issues", staff, c.issueItem);
 router.post("/issues/:id/return", staff, c.returnItems);
 router.post("/issues/:id/transfer", staff, c.transferIssue);
 
+// fines
 router.get("/charges", money, c.listCharges);
 router.post("/charges/:id/settle", money, c.settleCharge);
 router.post("/charges/:id/entries/:entryId/reverse", admin, c.reverseEntry);
 router.get("/borrower/:borrowerType/:borrowerId", ownOrStaff, c.borrowerSummary);
 
+// fixtures and budgets
 router.get("/fixtures", staff, c.listFixtures);
 router.post("/fixtures", staff, c.addFixture);
 router.patch("/fixtures/:id", staff, c.updateFixture);
@@ -50,10 +55,10 @@ router.post("/fixtures/:id/budget", staff, c.requestBudget);
 router.patch("/fixtures/:id/budget", admin, c.decideBudget);
 router.post("/fixtures/:id/spend", staff, c.addSpend);
 
+// awards, flags, access, audit
 router.get("/awards", staff, c.listAwards);
 router.post("/awards", staff, c.addAward);
 router.get("/flags", staff, c.activityFlags);
-
 router.get("/staff", admin, c.listStaff);
 router.patch("/staff/:userId", admin, c.setSportsAccess);
 router.post("/switch", staff, c.logSwitch);
