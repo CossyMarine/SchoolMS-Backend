@@ -208,8 +208,9 @@ export const updateStaff = async (req, res) => {
       user.permissions = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false]));
     }
 
-    // extra librarian access only belongs to teachers
-    if (nextRole !== "teacher") user.extraRoles = [];
+    // extra access: librarian stays teacher-only; sports suits any non-admin staff
+    user.extraRoles = (user.extraRoles || []).filter((r) =>
+      r === "sports" ? ["teacher", "moderator", "librarian"].includes(nextRole) : nextRole === "teacher");
 
     user.role = nextRole;
     await user.save();
