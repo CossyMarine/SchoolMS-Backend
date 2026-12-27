@@ -14,6 +14,8 @@ const userSchema = new mongoose.Schema(
       required: true,
     },
 
+    extraRoles: [{ type: String, enum: ["librarian"] }],
+
     // Moderator = Deputy Principal / DOS / Secretary / Bursar / any custom staff role.
     // Title is free text; access is controlled entirely by `permissions`.
     moderatorTitle: { type: String, trim: true }, // only used when role === "moderator"
