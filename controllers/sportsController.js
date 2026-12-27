@@ -21,7 +21,7 @@ const fail = (message, status = 400) => { throw Object.assign(new Error(message)
 const handle = (fn) => async (req, res) => {
   try { await fn(req, res); }
   catch (err) {
-    if (err.code === 11000) return res.status(409).json({ message: "That item already exists" });
+    if (err.code === 11000) return res.status(409).json({ message: "Already recorded. Refresh and check" });
     const bad = ["ValidationError", "CastError"].includes(err.name);
     const status = err.status || (bad ? 400 : 500);
     if (status === 500) console.error(err);
@@ -130,8 +130,12 @@ export const adjustItem = handle(async (req, res) => {
 });
 
 export const listMoves = handle(async (req, res) => {
-  if (req.query.item) checkId(req.query.item);
-  const filter = req.query.item ? { item: req.query.item } : {};
+  const filter = {};
+  for (const key of ["item", "issue"]) {
+    if (!req.query[key]) continue;
+    checkId(req.query[key]);
+    filter[key] = req.query[key];
+  }
   res.json({ moves: await SportMove.find(filter).sort({ createdAt: -1 }).limit(500).lean() });
 });
 
@@ -210,6 +214,46 @@ export const returnItems = handle(async (req, res) => {
   });
   await log(req, "RETURN_RECORDED", "SportIssue", issue._id, { good, damaged, lost, from: issue.borrowerName });
   res.json({ issue });
+});
+
+// admin only: undo a wrong return, damaged or lost entry
+export const reverseReturn = handle(async (req, res) => {
+  checkId(req.params.id);
+  const reason = need(req.body.reason, "Give a reason for the reversal");
+  const original = await tx(async (s) => {
+    const m = await SportMove.findById(req.params.id).session(s);
+    if (!m?.issue || !["returned", "damaged", "lost"].includes(m.type)) fail("This entry can't be reversed");
+    if (await SportMove.exists({ reverses: m._id }).session(s)) fail("Already reversed", 409);
+
+    const issue = await SportIssue.findById(m.issue).session(s);
+    if (!issue || issue[m.type] < m.qty) fail("The issue record no longer matches", 409);
+
+    if (m.charge) {
+      const c = await SportCharge.findById(m.charge).session(s);
+      if (c.entries.some((e) => !e.reversedAt && e.kind !== "waiver"))
+        fail("Reverse the payments or replacements on this fine first", 409);
+      c.status = "void";
+      c.balance = 0;
+      await c.save({ session: s });
+    }
+
+    issue[m.type] -= m.qty;
+    issue.status = "open";
+    await issue.save({ session: s });
+
+    const source = { returned: "inStore", damaged: "damaged" }[m.type]; // lost items are in neither
+    const item = await stock(s, m.item,
+      { issuedOut: m.qty, ...(source && { [source]: -m.qty }) },
+      source ? { [source]: { $gte: m.qty } } : {},
+      "Those items have since been issued, repaired or written off");
+    await move(req, s, item, "reversal", m.qty, {
+      issue: m.issue, charge: m.charge, reverses: m._id, person: m.person, note: reason,
+    });
+    return m;
+  });
+  await log(req, "RETURN_REVERSED", "SportIssue", original.issue,
+    { item: original.itemName, type: original.type, qty: original.qty, reason });
+  res.json({ ok: true });
 });
 
 // coach hands items to a named learner, who then becomes responsible
@@ -296,6 +340,7 @@ export const reverseEntry = handle(async (req, res) => {
   const reason = need(req.body.reason, "Give a reason for the reversal");
   const charge = await tx(async (s) => {
     const c = await SportCharge.findById(req.params.id).session(s);
+    if (c?.status === "void") fail("This fine was voided", 409);
     const e = c?.entries.id(req.params.entryId);
     if (!e || e.reversedAt) fail("Entry not found or already reversed", 404);
     Object.assign(e, { reversedAt: new Date(), reversedBy: req.user._id, reverseReason: reason });
