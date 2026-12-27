@@ -28,6 +28,7 @@ import reportSettingsRoutes from "./routes/reportSettingsRoutes.js";
 import analyticsRoutes from "./routes/analyticsRoutes.js";
 import feeReportRoutes from "./routes/feeReportRoutes.js";
 import exportRoutes from "./routes/exportRoutes.js";
+import sportsRoutes from "./routes/sportsRoutes.js";
 
 dotenv.config();
 
@@ -80,6 +81,7 @@ app.use("/api/messages", messageRoutes);
 app.use("/api/attendance", attendanceRoutes);
 app.use("/api/exams", examRoutes);
 app.use("/api/library", libraryRoutes);
+app.use("/api/sports", sportsRoutes);    
 app.use("/api/admin", adminRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/notices", noticeRoutes);
