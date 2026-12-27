@@ -14,11 +14,12 @@ const userSchema = new mongoose.Schema(
       required: true,
     },
 
-    extraRoles: [{ type: String, enum: ["librarian"] }],
+    // extra dashboards a staff member can switch to
+    extraRoles: [{ type: String, enum: ["librarian", "sports"] }],
 
     // Moderator = Deputy Principal / DOS / Secretary / Bursar / any custom staff role.
     // Title is free text; access is controlled entirely by `permissions`.
-    moderatorTitle: { type: String, trim: true }, // only used when role === "moderator"
+    moderatorTitle: { type: String, trim: true },
     permissions: {
       admissions: { type: Boolean, default: false },
       fees: { type: Boolean, default: false },
