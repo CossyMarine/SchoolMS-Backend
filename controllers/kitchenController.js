@@ -51,8 +51,9 @@ const zeroUp = (v = 0) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 && n <= 1e9 ? round(n) : fail("Numbers can't be negative");
 };
-const today = () =>
-  new Date().toLocaleDateString("en-CA", { timeZone: process.env.SCHOOL_TZ || "Africa/Nairobi" });
+const schoolDay = (d = new Date()) =>
+  d.toLocaleDateString("en-CA", { timeZone: process.env.SCHOOL_TZ || "Africa/Nairobi" });
+const today = () => schoolDay();
 const dateOf = (v, fallback = today()) => {
   const s = v || fallback;
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) ? s : fail("Invalid date");
@@ -177,6 +178,17 @@ async function post(req, s, data) {
   return move;
 }
 
+// staff can undo their own records from today; admins can undo anything
+async function reverseOne(req, s, move, reason) {
+  if (move.reversedAt || move.type === "reversal") fail("This record can't be reversed");
+  const ownToday = String(move.by) === String(req.user._id) && schoolDay(move.createdAt) === today();
+  if (req.user.role !== "admin" && !ownToday)
+    fail("Ask an admin to reverse older records or another person's", 403);
+  await post(req, s, { item: move.item, type: "reversal", qty: -move.qty, note: reason, reversalOf: move._id });
+  move.reversedAt = new Date();
+  await move.save({ session: s });
+}
+
 // average price paid, ignoring free supplies and reversed receipts
 async function unitPrice(item, s) {
   const [r] = await KitchenMove.aggregate([
@@ -272,6 +284,15 @@ export const issue = handle(async (req, res) => {
   const lines = await readLines(req.body.lines);
   const batch = new mongoose.Types.ObjectId();
   await tx(async (s) => {
+    // one-tap issue: stops two people issuing the same meal twice
+    if (req.body.once === true) {
+      // writing to the meal makes two simultaneous taps conflict, so only one saves
+      await KitchenMeal.updateOne({ _id: meal._id }, { $inc: { __v: 1 } }, { session: s });
+      const already = await KitchenMove.exists({
+        type: "issue", date, "service.meal": meal.name, reversedAt: null,
+      }).session(s);
+      if (already) fail(`${meal.name} has already been issued`, 409);
+    }
     for (const l of lines) {
       const cost = round((await unitPrice(l.item, s)) * l.qty);
       await post(req, s, { item: l.item, type: "issue", qty: -l.qty, cost, date, service, batch });
@@ -313,16 +334,24 @@ export const reverseMove = handle(async (req, res) => {
   await tx(async (s) => {
     const move = await KitchenMove.findById(id).session(s);
     if (!move) fail("Record not found", 404);
-    if (move.reversedAt || move.type === "reversal") fail("This record can't be reversed");
-    const ownToday = String(move.by) === String(req.user._id) &&
-      move.createdAt.toDateString() === new Date().toDateString();
-    if (req.user.role !== "admin" && !ownToday)
-      fail("Ask an admin to reverse older records or another person's", 403);
-    await post(req, s, { item: move.item, type: "reversal", qty: -move.qty, note: reason, reversalOf: move._id });
-    move.reversedAt = new Date();
-    await move.save({ session: s });
+    await reverseOne(req, s, move, reason);
   });
   await log(req, "RECORD_REVERSED", "KitchenMove", id, { reason });
+  res.json({ ok: true });
+});
+
+// undo a whole issue or delivery in one tap
+export const reverseBatch = handle(async (req, res) => {
+  const batch = checkId(req.params.batch);
+  const reason = optional(req.body.reason) || "Undone";
+  await tx(async (s) => {
+    const moves = await KitchenMove.find({
+      batch, type: { $in: ["issue", "receive"] }, reversedAt: null,
+    }).session(s);
+    if (!moves.length) fail("Nothing left to undo", 404);
+    for (const move of moves) await reverseOne(req, s, move, reason);
+  });
+  await log(req, "BATCH_REVERSED", "KitchenMove", batch, { reason });
   res.json({ ok: true });
 });
 
@@ -531,7 +560,7 @@ export const skipSupply = handle(async (req, res) => {
 /* ---------- OVERVIEW, REPORT ---------- */
 export const overview = handle(async (req, res) => {
   const date = today();
-  const [days, items, dishes, supplies, received, expiring, counts] = await Promise.all([
+  const [days, items, dishes, supplies, received, expiring, counts, issues] = await Promise.all([
     week(date),
     KitchenItem.find({ isActive: true }).lean(),
     KitchenDish.find({ isActive: true }).populate("per100.item", "name unit stock").lean(),
@@ -540,13 +569,21 @@ export const overview = handle(async (req, res) => {
     KitchenMove.find({ type: "receive", reversedAt: null, expiry: { $ne: null, $lte: addDays(date, 7) } })
       .populate("item", "name unit stock").sort({ expiry: 1 }).lean(),
     headcount(),
+    KitchenMove.find({ date, type: "issue", reversedAt: null })
+      .select("service batch createdAt").sort({ createdAt: 1 }).lean(),
   ]);
   const done = new Set(received.map(String));
   const students = studentsIn(counts, "all");
+  // latest batch per meal, so the Today screen can show "Issued" and undo it
+  const issued = new Map();
+  for (const m of issues) {
+    const eaters = Math.max(issued.get(m.service.meal)?.eaters || 0, m.service.eaters);
+    issued.set(m.service.meal, { batch: m.batch, eaters, at: m.createdAt });
+  }
   res.json({
     date,
     students,
-    meals: days[0].meals,
+    meals: days[0].meals.map((m) => ({ ...m, issued: issued.get(m.name) || null })),
     foods: items.length,
     low: items.filter((i) => i.stock <= i.reorderLevel),
     expiring: expiring.filter((m) => m.item?.stock > 0),
