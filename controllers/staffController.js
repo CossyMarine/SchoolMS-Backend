@@ -17,6 +17,7 @@ const EXTRA_ROLE_HOLDERS = {
   sports: ["teacher", "moderator", "librarian"],
   kitchen: ["teacher", "moderator"],
   gate: ["teacher", "moderator"],
+  secretary: ["teacher", "moderator"],
 };
 
 const bad = (res, message, status = 400) => res.status(status).json({ message });
