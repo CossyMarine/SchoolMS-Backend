@@ -1,5 +1,6 @@
 // models/GateRecords.js
 import mongoose from "mongoose";
+import { deskBus } from "../utils/deskKit.js";
 
 const { Schema, model } = mongoose;
 const userRef = { type: Schema.Types.ObjectId, ref: "User" };
@@ -75,6 +76,12 @@ const visitorSchema = new Schema({
 visitorSchema.index({ tag: 1 }, { unique: true, partialFilterExpression: { inside: true } });
 visitorSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { inside: true } });
 visitorSchema.index({ inAt: -1 });
+
+// tell the secretary's live feed about each new sign-in
+visitorSchema.pre("save", function () { this.$locals.fresh = this.isNew; });
+visitorSchema.post("save", (doc) => {
+  if (doc.$locals.fresh) deskBus.emit("visitor", doc);
+});
 
 const noteSchema = new Schema(
   { text: { type: String, required: true }, by: userRef, byName: String },
