@@ -9,6 +9,30 @@ import { gradeOf, idOf } from "../utils/results.js";
 
 const ATT_WINDOW_DAYS = 90;
 const r1 = (n) => Math.round(n * 10) / 10;
+const total = (rows, key) => rows.reduce((a, r) => a + (r[key] || 0), 0);
+const isEarlierYear = (a, b) => a.localeCompare(b, undefined, { numeric: true }) < 0;
+
+// Current-year figures, plus anything still unpaid from earlier years.
+// Same arrears rule as the whole-year fee balance report.
+const summariseFees = (invoices, year) => {
+  const current = year ? invoices.filter((i) => i.academicYear === year) : invoices;
+  const earlier = year ? invoices.filter((i) => isEarlierYear(i.academicYear, year)) : [];
+
+  const billed = total(current, "totalExpected");
+  const paid = total(current, "totalPaid");
+  const arrears = earlier.reduce((a, i) => a + Math.max(0, i.balance || 0), 0);
+
+  return {
+    academicYear: year,
+    billed,
+    paid,
+    balance: Math.max(0, billed - paid), // this year only
+    arrears, // earlier years
+    totalDue: Math.max(0, billed - paid + arrears), // a credit this year offsets arrears
+    hasInvoice: current.length > 0,
+    invoices,
+  };
+};
 
 // GET /api/students/:id/profile — everything the admin "view student" modal shows
 export const getStudentProfile = async (req, res) => {
@@ -50,10 +74,6 @@ export const getStudentProfile = async (req, res) => {
         .lean(),
     ]);
 
-    // fees — current year headline + full invoice list
-    const yearInvoices = year ? invoices.filter((i) => i.academicYear === year) : invoices;
-    const billed = yearInvoices.reduce((a, i) => a + (i.totalExpected || 0), 0);
-    const paid = yearInvoices.reduce((a, i) => a + (i.totalPaid || 0), 0);
     const att = attRows[0];
 
     // academics — only approved exams count
@@ -86,21 +106,14 @@ export const getStudentProfile = async (req, res) => {
       };
     });
 
-    const count = perExam.reduce((a, r) => a + r.subjects, 0);
+    const count = total(perExam, "subjects");
     const overall = count ? perExam.reduce((a, r) => a + r.mean * r.subjects, 0) / count : null;
     // the overall grade follows the latest exam's policy
     const latest = sat[0];
 
     res.json({
       student,
-      fees: {
-        academicYear: year,
-        billed,
-        paid,
-        balance: Math.max(0, billed - paid),
-        hasInvoice: yearInvoices.length > 0,
-        invoices,
-      },
+      fees: summariseFees(invoices, year),
       attendance: {
         windowDays: ATT_WINDOW_DAYS,
         days: att?.days || 0,
