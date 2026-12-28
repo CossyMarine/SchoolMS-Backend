@@ -31,6 +31,8 @@ import exportRoutes from "./routes/exportRoutes.js";
 import sportsRoutes from "./routes/sportsRoutes.js";
 import kitchenRoutes from "./routes/kitchenRoutes.js";
 import gateRoutes from "./routes/gateRoutes.js";
+import secretaryRoutes from "./routes/secretaryRoutes.js";
+import studioRoutes from "./routes/studioRoutes.js";
 
 dotenv.config();
 
@@ -46,6 +48,8 @@ const ALLOWED_ORIGINS = [
 app.use(morgan("dev"));
 
 app.use(cors({ origin: ALLOWED_ORIGINS, credentials: true }));
+// documents can carry images, so the studio gets a bigger limit (must come first)
+app.use("/api/studio", express.json({ limit: "2mb" }));
 app.use(express.json());
 app.use(cookieParser());
 
@@ -86,6 +90,8 @@ app.use("/api/library", libraryRoutes);
 app.use("/api/sports", sportsRoutes);
 app.use("/api/kitchen", kitchenRoutes);
 app.use("/api/gate", gateRoutes);
+app.use("/api/secretary", secretaryRoutes);
+app.use("/api/studio", studioRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/notices", noticeRoutes);
