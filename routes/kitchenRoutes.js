@@ -29,6 +29,7 @@ router.post("/items/:id/waste", c.waste);
 router.post("/items/:id/count", c.count);
 router.get("/moves", c.listMoves);
 router.post("/moves/:id/reverse", c.reverseMove);
+router.post("/batches/:batch/reverse", c.reverseBatch);
 router.post("/receive", c.receive);
 router.post("/issue", c.issue);
 
