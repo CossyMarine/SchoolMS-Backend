@@ -6,6 +6,7 @@ import School from "../models/School.js";
 import Class from "../models/Class.js";
 import Student from "../models/Student.js";
 import FeeInvoice from "../models/FeeInvoice.js";
+import { saveBills } from "../utils/feeCredit.js";
 import FeeStructure from "../models/FeeStructure.js";
 import Sponsorship from "../models/Sponsorship.js";
 import { sponsorTypes } from "../utils/sponsorCover.js";
@@ -47,6 +48,8 @@ const int = (v) => Math.round(Number(v));
 const yes = (v) => v === true || /^(y|yes|true|1)$/i.test(String(v ?? "").trim());
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const fmtN = (n) => Number(n || 0).toLocaleString("en-KE");
+const given = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+const money = (v) => Number(String(v).replace(/,/g, "").trim());
 
 async function loadPlan() {
   const school = await School.getConfig();
@@ -54,6 +57,9 @@ async function loadPlan() {
   return { school, periods, cur: currentPeriod(periods) };
 }
 const classNameMap = async () => new Map((await Class.find().select("name").lean()).map((c) => [String(c._id), c.name]));
+
+// `from` and every later term of the same academic year
+const yearFrom = (periods, from) => periods.filter((p) => p.year === from.year && p.ordinal >= from.ordinal);
 
 /* ------------------------- validation + readable diffs ------------------------- */
 
@@ -79,6 +85,7 @@ async function cleanFeeInput(b, { periods, existing }) {
     code: String(b.code || "").trim().toUpperCase().slice(0, 8) || undefined,
     frequency: b.frequency,
     optional: category === "extra" && !!b.optional,
+    addToFees: category === "extra" && yes(b.addToFees ?? existing?.addToFees),
     termAmounts: [],
     amount: 0,
     billTerm: undefined,
@@ -142,6 +149,7 @@ function snapshot(f, classNames) {
     Breakdown: (f.components || []).map((c) => `${c.name} ${fmtN(c.amount)}`).join(", ") || "—",
     Classes: (f.classes || []).length ? f.classes.map((id) => classNames.get(String(id)) || "?").join(", ") : "All classes",
     Optional: f.optional ? "Yes" : "No",
+    "Added to fees": f.addToFees ? "Yes" : "No",
     "Who is billed": describeAudience(f.audience),
   };
 }
@@ -158,7 +166,7 @@ function addHistory(fee, req, action, note, changes = []) {
 // a student who already has a line for a fee is skipped. `onlyExisting` is used when backfilling
 // a past term — it only touches students who were already invoiced for that term.
 async function billPeriod({ period, periods, fees, studentIds, onlyExisting = false, session }) {
-  const out = { period: { year: period.year, term: period.term }, newInvoices: 0, newLines: 0, amount: 0, byFee: {}, noAmount: [], docs: [], students: 0 };
+  const out = { period: { year: period.year, term: period.term }, newInvoices: 0, newLines: 0, amount: 0, byFee: {}, noAmount: [], docs: [], ids: new Set() };
   const applicable = [];
   for (const f of fees) {
     if (!reached(f.startsAt, period, periods)) continue;
@@ -171,7 +179,7 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
 
   const filter = { status: "active" };
   if (studentIds) filter._id = { $in: studentIds };
-    const students = await Student.find(filter).select("class dorm boardingStatus").lean().session(session || null);
+  const students = await Student.find(filter).select("class dorm boardingStatus").lean().session(session || null);
   if (!students.length) return out;
 
   const [overrides, invoices] = await Promise.all([
@@ -183,7 +191,6 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
   const sponsorType = sponsorTypes(sponsorships, { academicYear: period.year, term: period.term });
   const inv = new Map(invoices.map((i) => [String(i.student), i]));
   const touched = new Set();
-  const people = new Set();
 
   for (const { f, total } of applicable) {
     const scope = (f.classes || []).map(String);
@@ -207,11 +214,12 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
         feeTypeId: f._id,
         name: f.name,
         kind: f.category === "extra" ? "extra" : "fee",
+        separate: f.category === "extra" && !f.addToFees, // own balance, never fee arrears
         amountExpected: total,
         components: splitComponents(f, total),
       });
       touched.add(doc);
-      people.add(sid);
+      out.ids.add(sid);
       out.newLines++;
       out.amount += total;
       const row = (out.byFee[f._id] ||= { id: String(f._id), name: f.name, lines: 0, amount: 0 });
@@ -221,14 +229,61 @@ async function billPeriod({ period, periods, fees, studentIds, onlyExisting = fa
   }
   touched.forEach((d) => d.recalculate());
   out.docs = [...touched];
+  return out;
+}
+
+// Bills several terms in order. With save=false it is a dry run.
+// `backfillBefore`: terms earlier than this one only touch students already invoiced.
+async function billTerms({ terms, periods, fees, studentIds, backfillBefore, actor, session, save = true }) {
+  const out = { newInvoices: 0, newLines: 0, amount: 0, byFee: {}, noAmount: [], terms: [] };
+  const people = new Set();
+  for (const p of terms) {
+    const onlyExisting = !!backfillBefore && p.ordinal < backfillBefore.ordinal;
+    const r = await billPeriod({ period: p, periods, fees, studentIds, onlyExisting, session });
+    if (save) await saveBills(r.docs, { actor, session });
+    out.terms.push(p.term);
+    out.newInvoices += r.newInvoices;
+    out.newLines += r.newLines;
+    out.amount += r.amount;
+    out.noAmount.push(...r.noAmount);
+    r.ids.forEach((id) => people.add(id));
+    for (const [id, x] of Object.entries(r.byFee)) {
+      const row = (out.byFee[id] ||= { id: x.id, name: x.name, lines: 0, amount: 0 });
+      row.lines += x.lines;
+      row.amount += x.amount;
+    }
+  }
   out.students = people.size;
   return out;
 }
 
-const summarise = (r) => ({
-  period: r.period, students: r.students, newInvoices: r.newInvoices, newLines: r.newLines, amount: r.amount,
+const summarise = (r, period) => ({
+  period: { year: period.year, term: period.term }, terms: r.terms,
+  students: r.students, newInvoices: r.newInvoices, newLines: r.newLines, amount: r.amount,
   byFee: Object.values(r.byFee), noAmount: [...new Set(r.noAmount)],
 });
+
+// Removes UNPAID lines of a fee from terms that haven't started. Paid or part-paid lines stay.
+async function dropUpcoming({ fee, periods, cur, session }) {
+  const out = { removed: 0, keptPaid: 0, students: new Set(), keys: new Set() };
+  if (!cur) return out;
+  const upcoming = new Set(periods.filter((p) => p.ordinal > cur.ordinal).map((p) => p.key));
+  const invs = await FeeInvoice.find({ "lineItems.feeTypeId": fee._id }).session(session);
+  for (const inv of invs) {
+    const key = `${inv.academicYear}|${inv.term}`;
+    if (!upcoming.has(key)) continue;
+    const li = inv.lineItems.find((l) => String(l.feeTypeId) === String(fee._id));
+    if (!li) continue;
+    if (li.amountPaid > 0) { out.keptPaid++; continue; }
+    inv.lineItems.pull(li._id);
+    inv.recalculate();
+    await inv.save({ session });
+    out.removed++;
+    out.students.add(String(inv.student));
+    out.keys.add(key);
+  }
+  return out;
+}
 
 function periodFrom(q, periods, cur) {
   const p = q.academicYear && q.term ? periods.find((x) => x.year === q.academicYear && x.term === q.term) : cur;
@@ -236,63 +291,62 @@ function periodFrom(q, periods, cur) {
   return p;
 }
 
-// GET /api/fees/billing/preview?academicYear=&term=  — dry run, writes nothing
+// GET /api/fees/billing/preview?academicYear=&term=  — that term to year end, writes nothing
 export const previewBilling = async (req, res) => {
   try {
     const { periods, cur } = await loadPlan();
     const period = periodFrom(req.query, periods, cur);
     const fees = await FeeStructure.find({ status: "active" });
-    res.json(summarise(await billPeriod({ period, periods, fees })));
+    const r = await billTerms({ terms: yearFrom(periods, period), periods, fees, save: false });
+    res.json(summarise(r, period));
   } catch (err) {
     send(res, err, "Failed to preview billing");
   }
 };
 
-// POST /api/fees/billing/run  { academicYear, term } — one transaction: invoices + ledger block
+// POST /api/fees/billing/run  { academicYear, term } — that term to year end, in one transaction
 export const runBillingNow = async (req, res) => {
   try {
     const { periods, cur } = await loadPlan();
     const period = periodFrom(req.body, periods, cur);
     const result = await inTx(async (session) => {
       const fees = await FeeStructure.find({ status: "active" }).session(session);
-      const r = await billPeriod({ period, periods, fees, session });
-      if (r.docs.length) {
-        await FeeInvoice.bulkSave(r.docs, { session });
+      const r = await billTerms({ terms: yearFrom(periods, period), periods, fees, actor: req.user, session });
+      if (r.newLines) {
         await appendBlock({
           action: "FEES_BILLED",
-          payload: { year: period.year, term: period.term, students: r.students, lines: r.newLines, amount: r.amount },
+          payload: { year: period.year, term: period.term, terms: r.terms, students: r.students, lines: r.newLines, amount: r.amount },
           actorName: req.user.fullName,
           session,
         });
       }
-      return summarise(r);
+      return summarise(r, period);
     });
-    await logAction({ actor: req.user, action: "FEES_BILLED", targetType: "School", details: { ...result.period, lines: result.newLines, amount: result.amount }, req });
+    await logAction({ actor: req.user, action: "FEES_BILLED", targetType: "School", details: { ...result.period, terms: result.terms, lines: result.newLines, amount: result.amount }, req });
     res.json(result);
   } catch (err) {
     send(res, err, "Billing failed — nothing was saved");
   }
 };
 
-// Bills just-admitted students for the current term. Never throws: a billing problem must not
-// undo an admission. Safe to repeat, because billPeriod skips lines that already exist.
+// Bills just-admitted students from the current term to year end. Never throws: a billing problem
+// must not undo an admission. Safe to repeat, because billPeriod skips lines that already exist.
 export async function billNewStudents(studentIds, req) {
   try {
     const { periods, cur } = await loadPlan();
     if (!cur) return { billed: false, reason: "No current term is set, so no fees were billed" };
     const result = await inTx(async (session) => {
       const fees = await FeeStructure.find({ status: "active" }).session(session);
-      const r = await billPeriod({ period: cur, periods, fees, studentIds, session });
-      if (r.docs.length) {
-        await FeeInvoice.bulkSave(r.docs, { session });
+      const r = await billTerms({ terms: yearFrom(periods, cur), periods, fees, studentIds, actor: req.user, session });
+      if (r.newLines) {
         await appendBlock({
           action: "FEES_BILLED",
-          payload: { year: cur.year, term: cur.term, students: r.students, lines: r.newLines, amount: r.amount },
+          payload: { year: cur.year, term: cur.term, terms: r.terms, students: r.students, lines: r.newLines, amount: r.amount },
           actorName: req.user.fullName,
           session,
         });
       }
-      return summarise(r);
+      return summarise(r, cur);
     });
     if (result.newLines) {
       await logAction({
@@ -345,15 +399,11 @@ async function createFee(body, { req, periods, cur }) {
     addHistory(fee, req, "created", `Billing starts ${start.term} ${start.year}`);
     await fee.save({ session });
 
-    const billed = { lines: 0, amount: 0 };
-    if (cur && start.ordinal <= cur.ordinal) {
-      for (const p of periods.slice(start.ordinal, cur.ordinal + 1)) {
-        const r = await billPeriod({ period: p, periods, fees: [fee], onlyExisting: p.ordinal < cur.ordinal, session });
-        if (r.docs.length) await FeeInvoice.bulkSave(r.docs, { session });
-        billed.lines += r.newLines;
-        billed.amount += r.amount;
-      }
-    }
+    // from the start term to the end of the current year
+    const terms = periods.filter((p) => p.ordinal >= start.ordinal && (p.ordinal <= cur.ordinal || p.year === cur.year));
+    const r = await billTerms({ terms, periods, fees: [fee], backfillBefore: cur, actor: req.user, session });
+    const billed = { lines: r.newLines, amount: r.amount };
+
     await appendBlock({
       action: "FEE_CREATED",
       payload: { feeId: String(fee._id), name: fee.name, startsAt: start.key, ...billed },
@@ -376,12 +426,12 @@ export const createStructure = async (req, res) => {
   }
 };
 
-// PATCH /api/fees/structures/:id — edits apply to FUTURE billing; invoices already issued keep their amounts
+// PATCH /api/fees/structures/:id — terms already due keep their amounts; unpaid upcoming terms are re-billed
 export const updateStructure = async (req, res) => {
   try {
-    const { periods } = await loadPlan();
+    const { periods, cur } = await loadPlan();
     const names = await classNameMap();
-    const { fee, changes } = await inTx(async (session) => {
+    const { fee, changes, repriced, keptPaid } = await inTx(async (session) => {
       const doc = await FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session);
       if (!doc) throw fail("Fee not found", 404);
       const before = snapshot(doc, names);
@@ -391,34 +441,45 @@ export const updateStructure = async (req, res) => {
       if (who !== JSON.stringify(cleanAudience(doc.audience)) && !changes.some((c) => c.field === "Who is billed")) {
         changes.push({ field: "Who is billed", from: before["Who is billed"], to: `${describeAudience(doc.audience)} (list changed)` });
       }
-      if (!changes.length) return { fee: doc, changes };
+      if (!changes.length) return { fee: doc, changes, repriced: 0, keptPaid: 0 };
       addHistory(doc, req, "edited", req.body.note, changes);
       await doc.save({ session });
+
+      let dropped = { removed: 0, keptPaid: 0, students: new Set(), keys: new Set() };
+      if (changes.some((c) => !["Name", "Code"].includes(c.field))) {
+        dropped = await dropUpcoming({ fee: doc, periods, cur, session });
+        if (dropped.removed && doc.status === "active") {
+          const terms = periods.filter((p) => p.ordinal > cur.ordinal && (p.year === cur.year || dropped.keys.has(p.key)));
+          await billTerms({ terms, periods, fees: [doc], studentIds: [...dropped.students], actor: req.user, session });
+        }
+      }
+
       await appendBlock({
         action: "FEE_EDITED",
-        payload: { feeId: String(doc._id), name: doc.name, fields: changes.map((c) => c.field) },
+        payload: { feeId: String(doc._id), name: doc.name, fields: changes.map((c) => c.field), repriced: dropped.removed, keptPaid: dropped.keptPaid },
         actorName: req.user.fullName,
         session,
       });
-      return { fee: doc, changes };
+      return { fee: doc, changes, repriced: dropped.removed, keptPaid: dropped.keptPaid };
     });
     if (changes.length) {
-      await logAction({ actor: req.user, action: "FEE_EDITED", targetType: "FeeStructure", targetId: fee._id, details: { fields: changes.map((c) => c.field) }, req });
+      await logAction({ actor: req.user, action: "FEE_EDITED", targetType: "FeeStructure", targetId: fee._id, details: { fields: changes.map((c) => c.field), repriced, keptPaid }, req });
     }
-    res.json({ fee, changed: changes.length });
+    res.json({ fee, changed: changes.length, repriced, keptPaid });
   } catch (err) {
     send(res, err, "Failed to update fee");
   }
 };
 
 // PATCH /api/fees/structures/:id/status  { status: "active"|"disabled", reason }
-// Fees are never deleted. Disabling stops NEW billing; existing invoices stay exactly as they are.
+// Disabling stops new billing and removes unpaid upcoming terms. Due and paid lines stay.
 export const setStructureStatus = async (req, res) => {
   try {
     const status = req.body.status;
     if (!["active", "disabled"].includes(status)) return res.status(400).json({ message: "Invalid status" });
     const reason = String(req.body.reason || "").trim();
     if (status === "disabled" && reason.length < 4) return res.status(400).json({ message: "Give a short reason for disabling this fee" });
+    const { periods, cur } = await loadPlan();
 
     const fee = await inTx(async (session) => {
       const doc = await FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session);
@@ -428,9 +489,10 @@ export const setStructureStatus = async (req, res) => {
       doc.disabledReason = status === "disabled" ? reason : undefined;
       addHistory(doc, req, status === "disabled" ? "disabled" : "enabled", reason);
       await doc.save({ session });
+      const dropped = status === "disabled" ? await dropUpcoming({ fee: doc, periods, cur, session }) : null;
       await appendBlock({
         action: status === "disabled" ? "FEE_DISABLED" : "FEE_ENABLED",
-        payload: { feeId: String(doc._id), name: doc.name },
+        payload: { feeId: String(doc._id), name: doc.name, ...(dropped && { removed: dropped.removed, keptPaid: dropped.keptPaid }) },
         actorName: req.user.fullName,
         session,
       });
@@ -443,13 +505,13 @@ export const setStructureStatus = async (req, res) => {
   }
 };
 
-// GET /api/fees/structures
 // DELETE /api/fees/structures/:id  { reason }
-// Hides the fee and stops billing it. Invoices, payments and balances are not touched.
+// Hides the fee and stops billing it. Payments and due balances are not touched.
 export const deleteStructure = async (req, res) => {
   try {
     const reason = String(req.body?.reason || "").trim();
     if (reason.length < 4) return res.status(400).json({ message: "Give a short reason for deleting this fee" });
+    const { periods, cur } = await loadPlan();
 
     const { fee, record } = await inTx(async (session) => {
       const doc = await FeeStructure.findOne({ _id: req.params.id, status: { $ne: "deleted" } }).session(session);
@@ -459,17 +521,20 @@ export const deleteStructure = async (req, res) => {
         { $match: { "lineItems.feeTypeId": doc._id } },
         { $group: { _id: null, billed: { $sum: "$lineItems.amountExpected" }, paid: { $sum: "$lineItems.amountPaid" }, invoices: { $sum: 1 } } },
       ]).session(session);
-      const record = {
-        name: doc.name,
-        reason,
-        statusBefore: doc.status,
-        billedSoFar: sum?.billed || 0,
-        collectedSoFar: sum?.paid || 0,
-        invoicesKept: sum?.invoices || 0,
-      };
+      const statusBefore = doc.status;
       doc.status = "deleted";
       addHistory(doc, req, "deleted", reason);
       await doc.save({ session });
+      const dropped = await dropUpcoming({ fee: doc, periods, cur, session });
+      const record = {
+        name: doc.name,
+        reason,
+        statusBefore,
+        billedSoFar: sum?.billed || 0,
+        collectedSoFar: sum?.paid || 0,
+        invoicesKept: (sum?.invoices || 0) - dropped.removed,
+        upcomingRemoved: dropped.removed,
+      };
       await appendBlock({ action: "FEE_DELETED", payload: { feeId: String(doc._id), ...record }, actorName: req.user.fullName, session });
       return { fee: doc, record };
     });
@@ -481,6 +546,7 @@ export const deleteStructure = async (req, res) => {
   }
 };
 
+// GET /api/fees/structures
 export const listStructures = async (req, res) => {
   try {
     const [{ periods, cur }, fees, names, stuAgg, ovAgg, billAgg] = await Promise.all([
@@ -510,7 +576,7 @@ export const listStructures = async (req, res) => {
           components: f.components || [],
           classIds: (f.classes || []).map(String),
           classNames: (f.classes || []).map((c) => names.get(String(c)) || "?"),
-          optional: !!f.optional, isDefault: !!f.isDefault, academicYear: f.academicYear || "",
+          optional: !!f.optional, addToFees: !!f.addToFees, isDefault: !!f.isDefault, academicYear: f.academicYear || "",
           startsAt: f.startsAt || null, status: f.status, disabledReason: f.disabledReason || "",
           yearTotal: yearTotal(f, periods, f.academicYear || cur?.year),
           inScope: f.classes?.length ? f.classes.reduce((a, c) => a + (stuBy.get(String(c)) || 0), 0) : everyone,
@@ -573,8 +639,7 @@ async function applyOverride({ fee, student, mode, reason, req, periods, cur, se
       out.removed++;
     }
   } else if (cur && fee.status === "active") {
-    const r = await billPeriod({ period: cur, periods, fees: [fee], studentIds: [student._id], session });
-    if (r.docs.length) await FeeInvoice.bulkSave(r.docs, { session });
+    const r = await billTerms({ terms: yearFrom(periods, cur), periods, fees: [fee], studentIds: [student._id], actor: req.user, session });
     out.billed = r.amount;
   }
 
@@ -653,9 +718,10 @@ export const listFeeStudents = async (req, res) => {
 /* ------------------------------- arrears-aware roster ------------------------------- */
 
 // GET /api/fees/roster — buildRoster() plus carried-forward arrears.
-//   yearBilled  = this year's fees          arrearsBF    = unpaid from earlier years
-//   billed      = yearBilled + arrearsBF    arrearsTerms = unpaid from earlier terms this year
-//   arrears     = arrearsBF + arrearsTerms  balance      = everything the student still owes
+//   yearBilled  = everything billed this year   arrearsBF    = unpaid fees from earlier years
+//   arrearsTerms = unpaid fees, earlier terms   restOfYear   = fees for terms not started
+//   balance     = all school fees still owed    dueNow       = balance - restOfYear
+//   extrasDue   = separate extra charges (never counted as fee arrears)
 export const getRoster = async (req, res) => {
   try {
     const base = await buildRoster({ academicYear: req.query.academicYear, classId: req.query.classId });
@@ -663,15 +729,26 @@ export const getRoster = async (req, res) => {
     const year = base.academicYear;
     const ord = new Map(periods.map((p) => [p.key, p.ordinal]));
     const invoices = await FeeInvoice.find({ student: { $in: base.students.map((s) => s.id) }, balance: { $gt: 0 } })
-      .select("student academicYear term balance").lean();
+      .select("student academicYear term lineItems").lean();
 
     const acc = new Map();
+    const blank = () => ({ bf: 0, terms: 0, upcoming: 0, extra: 0, extraYear: 0 });
     for (const i of invoices) {
-      const a = acc.get(String(i.student)) || { bf: 0, terms: 0 };
-      if (year && cmpYear(i.academicYear, year) < 0) a.bf += i.balance;
-      else if (cur && year === cur.year && i.academicYear === year) {
+      const a = acc.get(String(i.student)) || blank();
+      let fees = 0;
+      let extra = 0;
+      for (const li of i.lineItems) {
+        const owed = Math.max(0, li.amountExpected - li.amountPaid);
+        if (li.separate) extra += owed;
+        else fees += owed;
+      }
+      a.extra += extra;
+      if (i.academicYear === year) a.extraYear += extra;
+      if (year && cmpYear(i.academicYear, year) < 0) a.bf += fees;
+      else if (cur && i.academicYear === year) {
         const o = ord.get(`${i.academicYear}|${i.term}`);
-        if (o !== undefined && o < cur.ordinal) a.terms += i.balance;
+        if (o !== undefined && o < cur.ordinal) a.terms += fees;
+        else if (o !== undefined && o > cur.ordinal) a.upcoming += fees;
       }
       acc.set(String(i.student), a);
     }
@@ -679,7 +756,8 @@ export const getRoster = async (req, res) => {
     res.json({
       ...base,
       students: base.students.map((r) => {
-        const a = acc.get(r.id) || { bf: 0, terms: 0 };
+        const a = acc.get(r.id) || blank();
+        const balance = Math.max(0, r.balance + a.bf - a.extraYear);
         return {
           ...r,
           yearBilled: r.billed,
@@ -687,8 +765,11 @@ export const getRoster = async (req, res) => {
           arrearsBF: a.bf,
           arrearsTerms: a.terms,
           arrears: a.bf + a.terms,
-          balance: r.balance + a.bf,
-          parentDue: r.parentDue + a.bf,
+          balance,
+          dueNow: Math.max(0, balance - a.upcoming),
+          restOfYear: a.upcoming,
+          extrasDue: a.extra,
+          parentDue: Math.max(0, r.parentDue + a.bf - a.extraYear - a.upcoming),
         };
       }),
     });
@@ -773,9 +854,10 @@ export const importOverrides = async (req, res) => {
   }
 };
 
-// POST /api/fees/opening-balances/import  rows: [{ admissionNumber, amount, academicYear?, term?, note? }]
-// Records arrears a student already owes from before the system was used. Defaults to the term
-// before the current one. A student can only get one opening balance per term (re-importing is blocked).
+// POST /api/fees/opening-balances/import
+// rows: [{ admissionNumber, billed?, paid?, balance (or amount), academicYear?, term?, note? }]
+// The record from before the system. Only the balance is owed; earlier payments are kept as
+// history and never counted as new collections. One per student per term.
 export const importOpeningBalances = async (req, res) => {
   try {
     const rows = rowsOf(req);
@@ -792,9 +874,22 @@ export const importOpeningBalances = async (req, res) => {
       const r = rows[i];
       try {
         const student = stuBy.get(String(r.admissionNumber || "").trim().toLowerCase());
-        const amount = int(r.amount);
         if (!student) throw fail("Unknown admission number");
-        if (!(amount > 0) || amount > MAX) throw fail("Invalid amount");
+
+        if (given(r.billed) !== given(r.paid)) throw fail("Give both billed and paid, or neither");
+        const hasHistory = given(r.billed);
+        const billed = hasHistory ? money(r.billed) : undefined;
+        const paid = hasHistory ? money(r.paid) : undefined;
+        const raw = given(r.balance) ? r.balance : r.amount;
+        const balance = given(raw) ? money(raw) : hasHistory ? billed - paid : NaN;
+
+        const valid = (n) => Number.isInteger(n) && n >= 0 && n <= MAX;
+        if (hasHistory) {
+          if (!valid(billed) || !valid(paid) || billed === 0) throw fail("Invalid billed or paid amount");
+          if (paid > billed) throw fail("Paid is more than billed — record the extra as a payment");
+          if (balance !== billed - paid) throw fail("Balance must equal billed minus paid");
+        } else if (!valid(balance) || balance === 0) throw fail("Invalid amount");
+
         const p = r.academicYear && r.term ? periods.find((x) => x.year === String(r.academicYear).trim() && x.term === String(r.term).trim()) : fallback;
         if (!p) throw fail("That academic year / term doesn't exist");
 
@@ -807,19 +902,20 @@ export const importOpeningBalances = async (req, res) => {
             feeTypeId: new mongoose.Types.ObjectId(),
             name: String(r.note || "").trim().slice(0, 80) || "Balance brought forward",
             kind: "arrears",
-            amountExpected: amount,
+            amountExpected: balance,
+            opening: { billed, paid, balance, at: new Date(), by: req.user._id, byName: req.user.fullName },
           });
           inv.recalculate();
-          await inv.save({ session });
+          await saveBills([inv], { actor: req.user, session });
           await appendBlock({
             action: "OPENING_BALANCE",
-            payload: { student: student.admissionNumber, year: p.year, term: p.term, amount },
+            payload: { student: student.admissionNumber, year: p.year, term: p.term, billed, paid, balance },
             actorName: req.user.fullName,
             session,
           });
         });
         imported++;
-        total += amount;
+        total += balance;
       } catch (e) {
         errors.push(`Row ${i + 2}: ${e.message}`);
       }
