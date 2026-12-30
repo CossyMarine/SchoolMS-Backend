@@ -1,6 +1,7 @@
 // utils/feeCredit.js — money paid above what was billed
 import mongoose from "mongoose";
 import Payment from "../models/Payment.js";
+import FeeInvoice from "../models/FeeInvoice.js";
 import { appendBlock } from "../models/LedgerBlock.js";
 import { allocateToOpenInvoices } from "./allocatePayment.js";
 
@@ -49,4 +50,16 @@ export async function applyCredit({ studentId, actor, session }) {
     total += used;
   }
   return total;
+}
+
+// Saves new bills, then uses any carried-forward money on them. Must run inside a transaction.
+export async function saveBills(docs, { actor, session }) {
+  if (!docs.length) return 0;
+  await FeeInvoice.bulkSave(docs, { session });
+  const hasCredit = new Set((await listCredit({ session })).map((r) => String(r._id)));
+  let used = 0;
+  for (const studentId of new Set(docs.map((d) => String(d.student)))) {
+    if (hasCredit.has(studentId)) used += await applyCredit({ studentId, actor, session });
+  }
+  return used;
 }
