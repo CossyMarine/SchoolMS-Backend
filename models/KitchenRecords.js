@@ -4,12 +4,22 @@ import mongoose from "mongoose";
 const { Schema, model } = mongoose;
 const ref = (name) => ({ type: Schema.Types.ObjectId, ref: name });
 export const GROUPS = ["all", "boarder", "day", "none"];
+export const ORIGINS = ["bought", "farm", "government", "donation"]; // where food comes from
 
 const itemSchema = new Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 80 },
     unit: { type: String, required: true, trim: true, maxlength: 20 }, // smallest unit issued
-    packs: [{ _id: false, name: String, size: Number }], // 1 sack = 90 kg
+    packs: [{ // 1 sack = 90 kg
+      _id: false,
+      name: String,
+      size: Number,
+      price: Number, // usual buying price per pack, pre-fills the delivery cost
+      imageUrl: String,
+      imagePublicId: String,
+    }],
+    imageUrl: String,
+    imagePublicId: String,
     reorderLevel: { type: Number, default: 0, min: 0 },
     stock: { type: Number, default: 0, min: 0 }, // changed only through moves
     isActive: { type: Boolean, default: true },
@@ -25,7 +35,8 @@ const moveSchema = new Schema(
     type: { type: String, enum: ["receive", "issue", "waste", "count", "reversal"], required: true },
     qty: { type: Number, required: true }, // signed, in base units
     cost: { type: Number, default: 0 }, // receive: paid. issue/waste: value used
-    supplier: String,
+    origin: { type: String, enum: ORIGINS }, // receive only
+    supplier: String, // shop, farm unit, agency or donor
     note: String,
     expiry: String, // YYYY-MM-DD
     date: { type: String, required: true },
@@ -90,6 +101,7 @@ menuSchema.index({ meal: 1, weekday: 1, date: 1 }, { unique: true });
 const supplySchema = new Schema(
   {
     item: { ...ref("KitchenItem"), required: true },
+    origin: { type: String, enum: ORIGINS, default: "bought" },
     source: { type: String, required: true, trim: true, maxlength: 80 },
     days: [Number], // 0 = Sunday
     qty: { type: Number, required: true },
