@@ -20,6 +20,11 @@ export const SportItem = make("SportItem", {
   size: { type: String, trim: true, default: "" },
   category: { type: String, trim: true, default: "General" },
   unit: { type: String, default: "piece" }, // piece, pair, set
+  packs: [{ _id: false, name: String, size: Number }], // 1 bag = 10 balls
+  imageUrl: String,
+  imagePublicId: String,
+  lowLevel: count,
+  lastCost: count,        // latest price paid per unit
   fineAmount: count,      // KSh per lost or damaged unit
   replacementQty: count,  // units that replace one lost unit; 0 = cash only
   inStore: count,
@@ -37,9 +42,17 @@ export const SportMove = make("SportMove", {
   issue: ref("SportIssue"), charge: ref("SportCharge"),
   person: String, note: String, by: ref("User"), byName: String,
   reverses: ref("SportMove"),
+  // deliveries only
+  batch: ObjectId,
+  origin: { type: String, enum: ["bought", "government", "donation", "opening"] },
+  supplier: String,
+  cost: Number,     // paid, after discount
+  discount: Number,
+  date: String,     // YYYY-MM-DD
 }, (s) => {
   s.index({ item: 1, createdAt: -1 });
   s.index({ issue: 1 });
+  s.index({ batch: 1 });
   // a row can only be reversed once
   s.index({ reverses: 1 }, { unique: true, partialFilterExpression: { reverses: { $type: "objectId" } } });
 });
