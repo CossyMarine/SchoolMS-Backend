@@ -279,12 +279,23 @@ export const receive = handle(async (req, res) => {
   const lines = await readLines(req.body.lines);
   const batch = new mongoose.Types.ObjectId();
   await tx(async (s) => {
-    for (const l of lines)
+    for (const l of lines) {
+      // cost is what was actually paid, after any discount; free food never has a cost
+      const cost = origin === "bought" ? zeroUp(l.cost) : 0;
+      const discount = origin === "bought" ? zeroUp(l.discount) : 0;
+      // if this delivery was expected on that day, tick it off so it isn't received twice
+      const due = await KitchenSupply.findOne({
+        item: l.item, paused: false, days: weekday(date),
+        origin: origin === "bought" ? { $in: ["bought", null] } : origin,
+      }).session(s);
+      const taken = due && (await KitchenMove.exists({ supply: due._id, date, reversedAt: null }).session(s));
       await post(req, s, {
-        item: l.item, type: "receive", qty: l.qty,
-        cost: origin === "bought" ? zeroUp(l.cost) : 0, // free food never has a cost
+        item: l.item, type: "receive", qty: l.qty, cost,
+        note: discount ? `Discount KES ${discount}` : undefined,
+        supply: due && !taken ? due._id : undefined,
         expiry: l.expiry ? dateOf(l.expiry) : undefined, origin, supplier, date, batch,
       });
+    }
   });
   await log(req, "DELIVERY_RECEIVED", "KitchenMove", batch, { origin, supplier, lines: lines.length });
   res.status(201).json({ batch });
