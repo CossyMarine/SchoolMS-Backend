@@ -7,11 +7,14 @@ import "../models/Class.js";
 import AuditLog, { logAction } from "../models/AuditLog.js";
 import { schoolModeOf } from "../utils/dormAllocation.js";
 import {
-  GROUPS, ORIGINS, KitchenItem, KitchenMove, KitchenMeal, KitchenDish, KitchenMenu, KitchenSupply,
+  GROUPS, ORIGINS, STAFF_MODES,
+  KitchenItem, KitchenMove, KitchenMeal, KitchenDish, KitchenMenu, KitchenSupply,
 } from "../models/KitchenRecords.js";
+import { SupportStaff, StaffMealPref } from "../models/SupportStaff.js";
 
 /* ---------- ACCESS ---------- */
 const SWITCHERS = ["teacher", "moderator"];
+const STAFF_ROLES = ["admin", "teacher", "librarian", "moderator", "kitchen", "gate"];
 export const isKitchenStaff = (u) =>
   u.role === "admin" || u.role === "kitchen" ||
   (SWITCHERS.includes(u.role) && u.extraRoles?.includes("kitchen"));
@@ -95,6 +98,22 @@ const studentsIn = ({ classes }, group, classIds = []) =>
       group === "all" ? c.boarder + c.day + c.unmarked
         : group === "none" ? 0 : c[group]), 0);
 
+// everyone on the staff eats unless switched off under Staff meals
+async function staffHeadcount() {
+  const [users, support, prefs] = await Promise.all([
+    User.find({ role: { $in: STAFF_ROLES }, isActive: true }).select("_id").lean(),
+    SupportStaff.find({ isActive: true }).select("_id").lean(),
+    StaffMealPref.find().lean(),
+  ]);
+  const byPerson = new Map(prefs.map((p) => [String(p.person), p]));
+  const people = [...users, ...support].map((p) => byPerson.get(String(p._id)));
+  return {
+    total: people.length,
+    of: (mealId) => people.filter((p) =>
+      !p?.offAll && !p?.off?.some((id) => String(id) === String(mealId))).length,
+  };
+}
+
 // default group for a meal on a date; single-mode schools have nothing to choose
 function groupFor(mode, meal, date) {
   const g = [0, 6].includes(weekday(date)) ? meal.weekendGroup : meal.group;
@@ -117,48 +136,64 @@ async function activeMeals() {
 }
 
 // a choice for one date wins over the weekly repeat
-function dishOn(entries, mealId, date) {
+function entryOn(entries, mealId, date) {
   const mine = entries.filter((e) => String(e.meal) === String(mealId));
   const one = mine.find((e) => e.date === date);
-  if (one) return one.dish;
+  if (one) return one;
   const rule = mine.find((e) => e.weekday === weekday(date));
-  return rule && !rule.paused && date >= rule.from ? rule.dish : null;
+  return rule && !rule.paused && date >= rule.from ? rule : null;
 }
 
 async function week(from) {
-  const [meals, entries, dishes, counts] = await Promise.all([
+  const [meals, entries, dishes, counts, staff] = await Promise.all([
     activeMeals(),
     KitchenMenu.find().lean(),
     KitchenDish.find({ isActive: true }).populate("per100.item", "name unit stock").lean(),
     headcount(),
+    staffHeadcount(),
   ]);
   const byId = new Map(dishes.map((d) => [String(d._id), d]));
+  const dishOf = (id) => byId.get(String(id)) || null;
   return Array.from({ length: 7 }, (_, i) => {
     const date = addDays(from, i);
     return {
       date,
       meals: meals.map((m) => {
         const group = groupFor(counts.mode, m, date);
+        const entry = entryOn(entries, m._id, date);
+        const staffMode = entry?.staffMode || "same";
+        const staffCount = staff.of(m._id);
         return {
           mealId: m._id, name: m.name, time: m.time, group,
-          eaters: studentsIn(counts, group),
-          dish: byId.get(String(dishOn(entries, m._id, date))) || null,
+          eaters: studentsIn(counts, group), // students only
+          dish: dishOf(entry?.dish),
+          staffMode,
+          staffDish: staffMode === "own" ? dishOf(entry?.staffDish) : null,
+          staffCount,
+          staffEaters: staffMode === "none" ? 0 : staffCount,
         };
       }),
     };
   });
 }
 
+// shared food is one pot; "own" means a second dish for staff
+const platesOf = ({ dish, staffDish, staffMode, eaters, staffEaters }) =>
+  staffMode === "own"
+    ? [[dish, eaters], [staffDish, staffEaters]]
+    : [[dish, eaters + staffEaters]];
+
 function shortages(days) {
   const need = new Map();
   for (const day of days.filter((d) => d.date >= today()))
-    for (const { dish, eaters } of day.meals)
-      for (const { item, qty } of dish?.per100 || []) {
-        if (!item) continue;
-        const row = need.get(String(item._id)) || { item, need: 0 };
-        row.need += (qty * eaters) / 100;
-        need.set(String(item._id), row);
-      }
+    for (const meal of day.meals)
+      for (const [dish, people] of platesOf(meal))
+        for (const { item, qty } of dish?.per100 || []) {
+          if (!item) continue;
+          const row = need.get(String(item._id)) || { item, need: 0 };
+          row.need += (qty * people) / 100;
+          need.set(String(item._id), row);
+        }
   return [...need.values()]
     .filter((r) => r.need > r.item.stock)
     .map((r) => ({ item: r.item, need: round(r.need), short: round(r.need - r.item.stock) }));
@@ -316,17 +351,19 @@ export const issue = handle(async (req, res) => {
   if (!meal) fail("Choose a meal", 404);
 
   const counts = await headcount();
-  const group = counts.mode === "both" ? groupOf(req.body.group) : "all";
-  if (group === "none") fail("Choose who is eating");
+  // "none" is a staff-only meal
+  const group = req.body.group === "none" ? "none"
+    : counts.mode === "both" ? groupOf(req.body.group) : "all";
   const classes = (Array.isArray(req.body.classes) ? req.body.classes : []).map((id) => String(checkId(id)));
   const students = studentsIn(counts, group, classes);
+  const staff = Math.floor(zeroUp(req.body.staff));
   const extras = Math.floor(zeroUp(req.body.extras));
   const away = Math.floor(zeroUp(req.body.away));
-  const eaters = students + extras - away;
+  const eaters = students + staff + extras - away;
   if (eaters <= 0) fail("No one is down to eat this meal");
 
   const service = {
-    meal: meal.name, group, classes, students, extras, away, eaters,
+    meal: meal.name, group, classes, students, staff, extras, away, eaters,
     issuedTo: optional(req.body.issuedTo, 80),
   };
   const lines = await readLines(req.body.lines);
@@ -346,7 +383,7 @@ export const issue = handle(async (req, res) => {
       await post(req, s, { item: l.item, type: "issue", qty: -l.qty, cost, date, service, batch });
     }
   });
-  await log(req, "FOOD_ISSUED", "KitchenMove", batch, { meal: meal.name, group, eaters, date });
+  await log(req, "FOOD_ISSUED", "KitchenMove", batch, { meal: meal.name, group, eaters, staff, date });
   res.status(201).json({ batch, service });
 });
 
@@ -504,24 +541,29 @@ export const getMenu = handle(async (req, res) => {
   res.json({ days, rules, shortages: shortages(days) });
 });
 
-// { mealId, date, dishId, repeat }
+// { mealId, date, dishId, staffMode, staffDishId, repeat }
 export const setMenu = handle(async (req, res) => {
   const meal = checkId(req.body.mealId);
   const date = dateOf(req.body.date);
+  const staffMode = STAFF_MODES.includes(req.body.staffMode) ? req.body.staffMode : "same";
   const dish = req.body.dishId ? checkId(req.body.dishId) : null;
+  const staffDish = staffMode === "own" && req.body.staffDishId ? checkId(req.body.staffDishId) : null;
   if (!(await KitchenMeal.exists({ _id: meal }))) fail("Meal not found", 404);
-  if (dish && !(await KitchenDish.exists({ _id: dish, isActive: true }))) fail("Dish not found", 404);
+  for (const id of [dish, staffDish])
+    if (id && !(await KitchenDish.exists({ _id: id, isActive: true }))) fail("Dish not found", 404);
+  if (staffMode === "own" && !staffDish) fail("Choose the staff dish");
 
+  const choice = { dish, staffMode, staffDish };
   if (req.body.repeat) {
-    if (!dish) fail("Choose a dish");
+    if (!dish && !staffDish && staffMode !== "none") fail("Choose a dish");
     await KitchenMenu.findOneAndUpdate(
       { meal, weekday: weekday(date), date: null },
-      { dish, from: date, paused: false },
+      { ...choice, from: date, paused: false },
       { upsert: true }
     );
     await KitchenMenu.deleteOne({ meal, date });
   } else {
-    await KitchenMenu.findOneAndUpdate({ meal, date, weekday: null }, { dish }, { upsert: true });
+    await KitchenMenu.findOneAndUpdate({ meal, date, weekday: null }, choice, { upsert: true });
   }
   res.json({ ok: true });
 });
@@ -612,7 +654,7 @@ export const skipSupply = handle(async (req, res) => {
 /* ---------- OVERVIEW, REPORT ---------- */
 export const overview = handle(async (req, res) => {
   const date = today();
-  const [days, items, dishes, supplies, received, expiring, counts, issues] = await Promise.all([
+  const [days, items, dishes, supplies, received, expiring, counts, issues, staff] = await Promise.all([
     week(date),
     KitchenItem.find({ isActive: true }).lean(),
     KitchenDish.find({ isActive: true }).populate("per100.item", "name unit stock").lean(),
@@ -623,9 +665,11 @@ export const overview = handle(async (req, res) => {
     headcount(),
     KitchenMove.find({ date, type: "issue", reversedAt: null })
       .select("service batch createdAt").sort({ createdAt: 1 }).lean(),
+    staffHeadcount(),
   ]);
   const done = new Set(received.map(String));
   const students = studentsIn(counts, "all");
+  const everyone = students + staff.total;
   // latest batch per meal, so the Today screen can show "Issued" and undo it
   const issued = new Map();
   for (const m of issues) {
@@ -635,6 +679,7 @@ export const overview = handle(async (req, res) => {
   res.json({
     date,
     students,
+    staff: staff.total,
     meals: days[0].meals.map((m) => ({ ...m, issued: issued.get(m.name) || null })),
     foods: items.length,
     low: items.filter((i) => i.stock <= i.reorderLevel),
@@ -647,7 +692,7 @@ export const overview = handle(async (req, res) => {
         .map((l) => ({ name: l.item.name, servings: Math.floor((l.item.stock * 100) / l.qty + 1e-9) }))
         .sort((a, b) => a.servings - b.servings);
       return [{ dish: d.name, servings: first.servings, runsOutFirst: first.name,
-        schoolMeals: students ? round(first.servings / students) : 0 }];
+        schoolMeals: everyone ? round(first.servings / everyone) : 0 }];
     }),
     shortages: shortages(days),
   });
@@ -658,6 +703,7 @@ export const report = handle(async (req, res) => {
   const moves = await KitchenMove.find({ date: { $gte: from, $lte: to }, reversedAt: null })
     .populate("item", "name unit").lean();
   const meals = new Map(); // a top-up issue must not count the same meal twice
+  const staffMeals = new Map();
   const foods = new Map();
   let foodCost = 0, spent = 0;
   for (const m of moves) {
@@ -666,6 +712,7 @@ export const report = handle(async (req, res) => {
       foodCost += m.cost;
       const key = `${m.date}|${m.service.meal}`;
       meals.set(key, Math.max(meals.get(key) || 0, m.service.eaters));
+      staffMeals.set(key, Math.max(staffMeals.get(key) || 0, m.service.staff || 0));
     }
     if (["receive", "issue", "waste"].includes(m.type) && m.item) {
       const key = String(m.item._id);
@@ -679,8 +726,9 @@ export const report = handle(async (req, res) => {
     }
   }
   const served = [...meals.values()].reduce((a, b) => a + b, 0);
+  const staffServed = [...staffMeals.values()].reduce((a, b) => a + b, 0);
   res.json({
-    from, to, served, spent: round(spent), foodCost: round(foodCost),
+    from, to, served, staffServed, spent: round(spent), foodCost: round(foodCost),
     costPerMeal: served ? round(foodCost / served) : 0,
     foods: [...foods.values()].sort((a, b) => a.name.localeCompare(b.name)),
   });
