@@ -6,189 +6,209 @@ import Student from "../models/Student.js";
 import School from "../models/School.js";
 import { generateReceiptNumber } from "../utils/receiptNumber.js";
 import { allocateToOpenInvoices } from "../utils/allocatePayment.js";
+import { applyCredit, creditOf, listCredit } from "../utils/feeCredit.js";
+import { listPeriods, currentPeriod } from "../utils/feePlanner.js";
 import { logAction } from "../models/AuditLog.js";
 
 const PARENT_METHODS = ["mpesa", "cash", "bank", "cheque", "other"];
+const MAX = 10_000_000;
+const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
-// POST /api/fees/generate-invoices  { classId, academicYear, term, feeTypeIds: [], amounts: { [feeTypeId]: number } }
-// Creates/updates invoices for every active student in a class for the given term.
-export const generateInvoicesForClass = async (req, res) => {
-  const session = await mongoose.startSession();
+// GET /api/fees/student/:studentId
+export const getStudentStatement = async (req, res) => {
   try {
-    const { classId, academicYear, term, feeTypeIds } = req.body;
-    if (!classId || !academicYear || !term || !Array.isArray(feeTypeIds) || !feeTypeIds.length) {
-      return res.status(400).json({ message: "Class, academic year, term and at least one fee type are required" });
+    const { studentId } = req.params;
+    const [invoices, payments, school, credit] = await Promise.all([
+      FeeInvoice.find({ student: studentId }).sort({ academicYear: 1, term: 1 }).lean(),
+      Payment.find({ student: studentId, status: "completed" })
+        .select("-requestId -recordedBy -creditLog.by -creditLog.byName")
+        .sort({ createdAt: -1 }).lean(),
+      School.getConfig(),
+      creditOf(studentId),
+    ]);
+
+    const periods = listPeriods(school);
+    const cur = currentPeriod(periods);
+    const ord = new Map(periods.map((p) => [p.key, p.ordinal]));
+    const isUpcoming = (i) => cur && ord.get(`${i.academicYear}|${i.term}`) > cur.ordinal;
+
+    const summary = { academicYear: cur?.year || null, yearBilled: 0, yearPaid: 0, dueNow: 0, upcoming: 0, credit };
+    for (const i of invoices) {
+      if (i.academicYear === cur?.year) {
+        summary.yearBilled += i.totalExpected;
+        summary.yearPaid += i.totalPaid;
+      }
+      summary[isUpcoming(i) ? "upcoming" : "dueNow"] += Math.max(0, i.balance);
     }
 
-    const school = await School.getConfig();
-    const feeTypes = school.feeTypes.filter((ft) => feeTypeIds.includes(String(ft._id)));
-    if (!feeTypes.length) return res.status(400).json({ message: "No valid fee types selected" });
-
-    const students = await Student.find({ class: classId, status: "active" });
-
-    let created = 0;
-    let updated = 0;
-
-    await session.withTransaction(async () => {
-      created = 0;
-      updated = 0;
-      for (const student of students) {
-        let invoice = await FeeInvoice.findOne({ student: student._id, academicYear, term }).session(session);
-        const isNew = !invoice;
-
-        if (!invoice) {
-          invoice = new FeeInvoice({ student: student._id, academicYear, term, lineItems: [] });
-        }
-
-        for (const ft of feeTypes) {
-          const alreadyHas = invoice.lineItems.some((li) => String(li.feeTypeId) === String(ft._id));
-          if (!alreadyHas) {
-            invoice.lineItems.push({ feeTypeId: ft._id, name: ft.name, amountExpected: req.body.amounts?.[ft._id] || 0 });
-          }
-        }
-        invoice.recalculate();
-        await invoice.save({ session });
-        isNew ? created++ : updated++;
-      }
-    });
-
-    await logAction({
-      actor: req.user,
-      action: "INVOICES_GENERATED",
-      targetType: "Class",
-      targetId: classId,
-      details: { academicYear, term, studentCount: students.length, created, updated },
-      req,
-    });
-    res.json({ message: `Invoices processed for ${students.length} students (${created} new, ${updated} updated)` });
+    res.json({ invoices, payments, summary });
   } catch (err) {
-    res.status(500).json({ message: "Failed to generate invoices", error: err.message });
-  } finally {
-    session.endSession();
+    res.status(500).json({ message: "Failed to load statement", error: err.message });
   }
 };
 
-// GET /api/fees/student/:studentId — full statement across all terms (also used by the parent/student portal)
-export const getStudentStatement = async (req, res) => {
-  const invoices = await FeeInvoice.find({ student: req.params.studentId }).sort({ academicYear: 1, term: 1 });
-  const payments = await Payment.find({ student: req.params.studentId, status: "completed" }).sort({ createdAt: -1 });
-  res.json({ invoices, payments });
-};
-
-// POST /api/fees/payments  { studentId, amount, method, reference?, paymentDate? }
-// Records a parent payment transactionally, allocated across open invoices (oldest first).
-// Sponsor payments go through /fees/sponsors/:id/payments instead.
+// POST /api/fees/payments  { studentId, amount, method, reference?, paymentDate?, requestId? }
 export const recordPayment = async (req, res) => {
-  const session = await mongoose.startSession();
+  const { studentId, method } = req.body;
+  const value = Number(req.body.amount);
+  const ref = String(req.body.reference || "").trim().slice(0, 60) || undefined;
+  const requestId = String(req.body.requestId || "").trim().slice(0, 64) || undefined;
+
+  const replay = async () => {
+    const old = requestId && (await Payment.findOne({ requestId }));
+    if (!old) return false;
+    if (String(old.student) !== studentId || old.amount !== value) {
+      res.status(409).json({ message: "This request was already used for another payment" });
+    } else {
+      res.json({ payment: old, duplicate: true });
+    }
+    return true;
+  };
+
+  let session;
   try {
-    const { studentId, amount, method, reference, paymentDate } = req.body;
-    const value = Number(amount);
-    if (!studentId || !Number.isFinite(value) || value <= 0) {
-      return res.status(400).json({ message: "Valid student and amount are required" });
-    }
-    if (!PARENT_METHODS.includes(method)) {
-      return res.status(400).json({ message: "Invalid payment method" });
-    }
-    const when = paymentDate ? new Date(paymentDate) : new Date();
-    if (Number.isNaN(when.getTime())) return res.status(400).json({ message: "Invalid payment date" });
+    if (!mongoose.isValidObjectId(studentId)) throw fail("Choose a student");
+    if (!Number.isInteger(value) || value <= 0 || value > MAX) throw fail("Enter a whole amount above 0");
+    if (!PARENT_METHODS.includes(method)) throw fail("Invalid payment method");
+    const when = req.body.paymentDate ? new Date(req.body.paymentDate) : new Date();
+    if (Number.isNaN(when.getTime()) || when > Date.now() + 864e5) throw fail("Invalid payment date");
+    if (!(await Student.exists({ _id: studentId }))) throw fail("Student not found", 404);
+    if (await replay()) return;
 
-    const ref = reference?.trim() || undefined;
-    if (ref && (await Payment.exists({ student: studentId, reference: ref, status: "completed" }))) {
-      return res.status(409).json({ message: "A payment with this reference already exists for this student" });
-    }
-
+    session = await mongoose.startSession();
     let payment;
     let remaining = 0;
+    let oldCreditUsed = 0;
 
     await session.withTransaction(async () => {
+      if (ref && (await Payment.exists({ student: studentId, reference: ref, status: "completed" }).session(session))) {
+        throw fail("A payment with this reference already exists for this student", 409);
+      }
+      oldCreditUsed = await applyCredit({ studentId, actor: req.user, session });
       const alloc = await allocateToOpenInvoices({ studentId, amount: value, session });
       remaining = alloc.remaining;
 
       const receiptNumber = await generateReceiptNumber();
       [payment] = await Payment.create(
-        [
-          {
-            receiptNumber,
-            student: studentId,
-            amount: value,
-            method,
-            reference: ref,
-            paymentDate: when,
-            allocations: alloc.allocations,
-            recordedBy: req.user._id,
-          },
-        ],
+        [{ receiptNumber, student: studentId, amount: value, method, reference: ref, requestId,
+           paymentDate: when, allocations: alloc.allocations, recordedBy: req.user._id }],
         { session }
       );
     });
 
-    await logAction({
-      actor: req.user,
-      action: "FEE_PAYMENT_RECORDED",
-      targetType: "Payment",
-      targetId: payment._id,
-      details: { receiptNumber: payment.receiptNumber, amount: value, method, unallocated: remaining },
-      req,
-    });
+    const base = { actor: req.user, targetType: "Payment", targetId: payment._id, req };
+    const details = { student: studentId, receiptNumber: payment.receiptNumber, amount: value, method };
+    await logAction({ ...base, action: "FEE_PAYMENT_RECORDED", details: { ...details, carriedForward: remaining } });
+    if (remaining > 0) await logAction({ ...base, action: "FEE_CREDIT_ADDED", details: { ...details, credit: remaining } });
+    if (oldCreditUsed > 0) await logAction({ ...base, action: "FEE_CREDIT_APPLIED", details: { student: studentId, amount: oldCreditUsed } });
 
-    res.status(201).json({
-      payment,
-      unallocatedBalance: remaining, // e.g. student overpaid — no open invoice to apply it to yet
-    });
+    res.status(201).json({ payment, unallocatedBalance: remaining, credit: await creditOf(studentId) });
   } catch (err) {
-    res.status(500).json({ message: "Payment failed — no changes were saved", error: err.message });
+    if (err.code === 11000 && (await replay())) return;
+    res.status(err.status || 500).json({
+      message: err.status ? err.message : "Payment failed — no changes were saved",
+    });
   } finally {
-    session.endSession();
+    session?.endSession();
   }
 };
 
 // POST /api/fees/payments/:id/reverse  { reason }
-// Never deletes — reverses the allocation and marks the payment, preserving full audit trail.
 export const reversePayment = async (req, res) => {
   const session = await mongoose.startSession();
   try {
-    const { reason } = req.body;
-    if (!reason?.trim()) return res.status(400).json({ message: "A reason is required to reverse a payment" });
+    const reason = String(req.body.reason || "").trim().slice(0, 300);
+    if (!reason) throw fail("A reason is required to reverse a payment");
 
     let payment;
     await session.withTransaction(async () => {
       payment = await Payment.findById(req.params.id).session(session);
-      if (!payment) throw new Error("Payment not found");
-      if (payment.status === "reversed") throw new Error("Payment already reversed");
+      if (!payment) throw fail("Payment not found", 404);
+      if (payment.status === "reversed") throw fail("Payment already reversed");
 
-      for (const alloc of payment.allocations) {
-        const invoice = await FeeInvoice.findById(alloc.invoice).session(session);
-        if (!invoice) continue;
-        const li = invoice.lineItems.id(alloc.lineItemId);
-        if (li) li.amountPaid -= alloc.amount;
+      // includes anything its credit paid later
+      for (const a of payment.allocations) {
+        const invoice = await FeeInvoice.findById(a.invoice).session(session);
+        const li = invoice?.lineItems.id(a.lineItemId);
+        if (!li) continue;
+        li.amountPaid = Math.max(0, li.amountPaid - a.amount);
         invoice.recalculate();
         await invoice.save({ session });
       }
 
       payment.status = "reversed";
-      payment.reversal = { reversedBy: req.user._id, reversedAt: new Date(), reason: reason.trim() };
+      payment.reversal = { reversedBy: req.user._id, reversedAt: new Date(), reason };
       await payment.save({ session });
     });
 
     await logAction({
-      actor: req.user,
-      action: "FEE_PAYMENT_REVERSED",
-      targetType: "Payment",
-      targetId: payment._id,
-      details: { receiptNumber: payment.receiptNumber, reason },
-      req,
+      actor: req.user, action: "FEE_PAYMENT_REVERSED", targetType: "Payment", targetId: payment._id, req,
+      details: { student: payment.student, receiptNumber: payment.receiptNumber, amount: payment.amount, reason },
     });
-
     res.json({ message: "Payment reversed", payment });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.status || 500).json({ message: err.status ? err.message : "Reversal failed" });
   } finally {
     session.endSession();
   }
 };
 
+// GET /api/fees/credit — who has money carried forward
+export const getCredits = async (req, res) => {
+  try {
+    const rows = await listCredit();
+    const students = await Student.find({ _id: { $in: rows.map((r) => r._id) } })
+      .select("admissionNumber firstName lastName").lean();
+    const by = new Map(students.map((s) => [String(s._id), s]));
+    res.json({
+      credits: rows.map((r) => {
+        const s = by.get(String(r._id));
+        return {
+          studentId: r._id, credit: r.credit,
+          admissionNumber: s?.admissionNumber || "—",
+          name: s ? `${s.firstName} ${s.lastName}` : "Deleted student",
+        };
+      }),
+    });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load credit", error: err.message });
+  }
+};
+
+// POST /api/fees/credit/apply  { studentId? } — no studentId = everyone
+export const applyCreditNow = async (req, res) => {
+  try {
+    const { studentId } = req.body || {};
+    if (studentId && !mongoose.isValidObjectId(studentId)) throw fail("Invalid student");
+    const rows = await listCredit({ studentId });
+    let total = 0;
+    let students = 0;
+    const errors = [];
+
+    for (const r of rows) {
+      const session = await mongoose.startSession();
+      try {
+        let used = 0;
+        await session.withTransaction(async () => {
+          used = await applyCredit({ studentId: r._id, actor: req.user, session });
+        });
+        if (!used) continue;
+        total += used;
+        students++;
+        await logAction({ actor: req.user, action: "FEE_CREDIT_APPLIED", targetType: "Student", targetId: r._id, details: { student: r._id, amount: used }, req });
+      } catch (e) {
+        errors.push(`${r._id}: ${e.message}`);
+      } finally {
+        session.endSession();
+      }
+    }
+    res.json({ students, total, errors });
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message });
+  }
+};
+
 // GET /api/fees/summary-by-class?academicYear=&term=
-// Real aggregation instead of N client-side calls — one query, grouped server-side.
 export const getFeeSummaryByClass = async (req, res) => {
   const { academicYear, term } = req.query;
   const match = {};
@@ -210,7 +230,6 @@ export const getFeeSummaryByClass = async (req, res) => {
 };
 
 // GET /api/fees/arrears?classId=&academicYear=&term=
-// Students with an outstanding balance, largest first.
 export const getArrears = async (req, res) => {
   try {
     const { classId, academicYear, term } = req.query;
@@ -223,14 +242,7 @@ export const getArrears = async (req, res) => {
 
     const arrears = await FeeInvoice.aggregate([
       { $match: match },
-      {
-        $group: {
-          _id: "$student",
-          balance: { $sum: "$balance" },
-          billed: { $sum: "$totalExpected" },
-          paid: { $sum: "$totalPaid" },
-        },
-      },
+      { $group: { _id: "$student", balance: { $sum: "$balance" }, billed: { $sum: "$totalExpected" }, paid: { $sum: "$totalPaid" } } },
       { $lookup: { from: "students", localField: "_id", foreignField: "_id", as: "s" } },
       { $unwind: "$s" },
       { $match: studentMatch },
@@ -238,15 +250,9 @@ export const getArrears = async (req, res) => {
       { $unwind: { path: "$c", preserveNullAndEmptyArrays: true } },
       {
         $project: {
-          _id: 0,
-          studentId: "$_id",
-          admissionNumber: "$s.admissionNumber",
+          _id: 0, studentId: "$_id", admissionNumber: "$s.admissionNumber",
           name: { $concat: ["$s.firstName", " ", "$s.lastName"] },
-          className: "$c.name",
-          stream: "$s.stream",
-          balance: 1,
-          billed: 1,
-          paid: 1,
+          className: "$c.name", stream: "$s.stream", balance: 1, billed: 1, paid: 1,
         },
       },
       { $sort: { balance: -1 } },
