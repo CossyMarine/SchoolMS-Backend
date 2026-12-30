@@ -252,9 +252,17 @@ export const uploadItemImage = handle(async (req, res) => {
 export const listItems = handle(async (req, res) =>
   res.json({ items: await KitchenItem.find(req.query.all ? {} : { isActive: true }).sort({ name: 1 }).lean() }));
 
+// openingStock is food already on the shelf: recorded as a count, not a delivery, so no cost
 export const addItem = handle(async (req, res) => {
-  const item = await KitchenItem.create(itemData(req.body));
-  await log(req, "FOOD_ADDED", "KitchenItem", item._id, { name: item.name });
+  const data = itemData(req.body);
+  const opening = zeroUp(req.body.openingStock);
+  const item = await tx(async (s) => {
+    const [created] = await KitchenItem.create([data], { session: s });
+    if (opening)
+      await post(req, s, { item: created._id, type: "count", qty: opening, note: "Opening stock" });
+    return KitchenItem.findById(created._id).session(s);
+  });
+  await log(req, "FOOD_ADDED", "KitchenItem", item._id, { name: item.name, openingStock: opening });
   res.status(201).json({ item });
 });
 
