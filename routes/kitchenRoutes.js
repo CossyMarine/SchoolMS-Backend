@@ -1,7 +1,8 @@
 // routes/kitchenRoutes.js
 import express from "express";
-import { protect, authorize } from "../Middlewares/auth.js";
+import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import * as c from "../controllers/kitchenController.js";
+import * as sm from "../controllers/staffMealController.js";
 import { uploadMenuImage } from "../Config/cloudinary.js";
 
 const router = express.Router();
@@ -10,6 +11,7 @@ router.use(protect, (req, res, next) => { req.body ||= {}; next(); });
 const staff = (req, res, next) => c.isKitchenStaff(req.user)
   ? next() : res.status(403).json({ message: "You don't have access to this module" });
 const admin = authorize("admin");
+const staffManager = [authorize("admin", "moderator"), checkPermission("staffManagement")];
 const photo = (req, res, next) => uploadMenuImage.single("image")(req, res, (err) => err
   ? res.status(400).json({ message: err.code === "LIMIT_FILE_SIZE" ? "Max file size is 5MB" : "Photo upload failed" })
   : next());
@@ -19,11 +21,20 @@ router.get("/staff", admin, c.listStaff);
 router.patch("/access/:userId", admin, c.setKitchenAccess);
 router.get("/activity", admin, c.listActivity);
 
+// support staff (no login), managed from Admin > Staff
+router.get("/support", ...staffManager, sm.listSupport);
+router.post("/support", ...staffManager, sm.addSupport);
+router.patch("/support/:id", ...staffManager, sm.updateSupport);
+
 router.use(staff);
 router.post("/switch", c.logSwitch);
 router.get("/overview", c.overview);
 router.get("/headcount", c.getHeadcount);
 router.get("/report", c.report);
+
+// staff meals
+router.get("/staff-meals", sm.listStaffMeals);
+router.put("/staff-meals/:id", sm.setStaffMeals);
 
 // store
 router.get("/items", c.listItems);
