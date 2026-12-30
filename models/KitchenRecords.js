@@ -5,6 +5,7 @@ const { Schema, model } = mongoose;
 const ref = (name) => ({ type: Schema.Types.ObjectId, ref: name });
 export const GROUPS = ["all", "boarder", "day", "none"];
 export const ORIGINS = ["bought", "farm", "government", "donation"]; // where food comes from
+export const STAFF_MODES = ["same", "own", "none"]; // what staff eat at a meal
 
 const itemSchema = new Schema(
   {
@@ -46,9 +47,10 @@ const moveSchema = new Schema(
       group: { type: String, enum: GROUPS },
       classes: [ref("Class")],
       students: Number,
+      staff: Number,
       extras: Number,
       away: Number,
-      eaters: Number,
+      eaters: Number, // everyone, staff included
       issuedTo: String,
     },
     batch: Schema.Types.ObjectId, // lines saved together
@@ -92,6 +94,8 @@ const menuSchema = new Schema(
     date: { type: String, default: null },
     from: String,
     dish: { ...ref("KitchenDish"), default: null },
+    staffMode: { type: String, enum: STAFF_MODES, default: "same" },
+    staffDish: { ...ref("KitchenDish"), default: null }, // only when staffMode is "own"
     paused: { type: Boolean, default: false },
   },
   { timestamps: true }
