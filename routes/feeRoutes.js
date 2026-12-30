@@ -5,6 +5,7 @@ import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import Student from "../models/Student.js";
 import {
   getStudentStatement, recordPayment, reversePayment, getFeeSummaryByClass, getArrears,
+  getCredits, applyCreditNow,
 } from "../controllers/feeController.js";
 import {
   listPayments, listSponsors, createSponsor, recordSponsorPayment, importPayments, sendFeeReminders,
@@ -20,22 +21,19 @@ import {
   listFeeStudents, setStudentOverride, previewBilling, runBillingNow,
   importFees, importOverrides, importOpeningBalances, getRoster,
 } from "../controllers/feeStructureController.js";
-
 import { recordBursary } from "../controllers/bursaryController.js";
-
 import { listFeeAuditLogs } from "../controllers/auditController.js";
 
 const router = express.Router();
 router.use(protect);
 
-// reject malformed ids before any handler runs
 const validId = (req, res, next, id) =>
   mongoose.isValidObjectId(id) ? next() : res.status(400).json({ message: "Invalid id" });
 router.param("id", validId);
 router.param("studentId", validId);
 
 const feesAdmin = [authorize("admin", "moderator"), checkPermission("fees")];
-const adminOnly = authorize("admin"); // fee setup, billing runs and imports that change what people owe
+const adminOnly = authorize("admin");
 
 const canViewStatement = async (req, res, next) => {
   const u = req.user;
@@ -50,7 +48,7 @@ const canViewStatement = async (req, res, next) => {
   return res.status(403).json({ message: "You don't have access to this module" });
 };
 
-/* ---- fee setup (read: fees permission · write: admin) — delete only hides a fee, past records stay ---- */
+/* ---- fee setup ---- */
 router.get("/structures", checkPermission("fees"), listStructures);
 router.post("/structures/import", adminOnly, importFees);
 router.post("/structures", adminOnly, createStructure);
@@ -66,18 +64,21 @@ router.post("/opening-balances/import", adminOnly, importOpeningBalances);
 router.get("/billing/preview", checkPermission("fees"), previewBilling);
 router.post("/billing/run", adminOnly, runBillingNow);
 
-/* ---- students, payments, sponsors ---- */
+/* ---- students, payments, credit, sponsors ---- */
 router.get("/student/:studentId", canViewStatement, getStudentStatement);
 router.get("/summary-by-class", checkPermission("fees"), getFeeSummaryByClass);
 router.get("/arrears", checkPermission("fees"), getArrears);
 router.get("/audit-logs", checkPermission("fees"), listFeeAuditLogs);
 router.get("/roster", checkPermission("fees"), getRoster);
 
+router.get("/credit", checkPermission("fees"), getCredits);
+router.post("/credit/apply", adminOnly, applyCreditNow);
+
 router.get("/payments", checkPermission("fees"), listPayments);
 router.post("/payments", ...feesAdmin, recordPayment);
 router.post("/bursaries", ...feesAdmin, recordBursary);
 router.post("/payments/import", ...feesAdmin, importPayments);
-router.post("/payments/:id/reverse", authorize("admin"), reversePayment);
+router.post("/payments/:id/reverse", adminOnly, reversePayment);
 
 router.get("/sponsors", checkPermission("fees"), listSponsors);
 router.post("/sponsors", ...feesAdmin, createSponsor);
