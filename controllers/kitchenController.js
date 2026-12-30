@@ -7,7 +7,7 @@ import "../models/Class.js";
 import AuditLog, { logAction } from "../models/AuditLog.js";
 import { schoolModeOf } from "../utils/dormAllocation.js";
 import {
-  GROUPS, KitchenItem, KitchenMove, KitchenMeal, KitchenDish, KitchenMenu, KitchenSupply,
+  GROUPS, ORIGINS, KitchenItem, KitchenMove, KitchenMeal, KitchenDish, KitchenMenu, KitchenSupply,
 } from "../models/KitchenRecords.js";
 
 /* ---------- ACCESS ---------- */
@@ -60,6 +60,7 @@ const dateOf = (v, fallback = today()) => {
 };
 const timeOf = (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : fail("Invalid time"));
 const groupOf = (v) => (GROUPS.includes(v) ? v : fail("Choose who is eating"));
+const originOf = (v) => (ORIGINS.includes(v || "bought") ? v || "bought" : fail("Choose where the food is from"));
 const addDays = (date, n) => new Date(Date.parse(`${date}T12:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 const weekday = (date) => new Date(`${date}T12:00:00Z`).getUTCDay();
 
@@ -213,13 +214,39 @@ async function readLines(lines) {
 }
 
 /* ---------- STORE ---------- */
+const image = (b) => {
+  const url = String(b?.imageUrl || "");
+  return url.startsWith("https://") && url.length <= 500
+    ? { imageUrl: url, imagePublicId: optional(b.imagePublicId) }
+    : { imageUrl: "", imagePublicId: "" };
+};
+
+// largest pack first: stock is shown in it and a delivery starts on it
+function packsOf(list) {
+  const packs = (Array.isArray(list) ? list : [])
+    .filter((p) => p?.name || p?.size)
+    .map((p) => ({
+      name: text(p.name, "a name for every pack", 30),
+      size: positive(p.size, "the units inside each pack"),
+      price: p.price ? zeroUp(p.price) : 0,
+      ...image(p),
+    }));
+  if (packs.length > 15) fail("A food can have up to 15 packs");
+  if (new Set(packs.map((p) => p.name.toLowerCase())).size !== packs.length) fail("Pack names must be different");
+  return packs.sort((a, b) => b.size - a.size);
+}
+
 const itemData = (body) => ({
   name: text(body.name, "the food name"),
   unit: text(body.unit, "the unit", 20),
   reorderLevel: zeroUp(body.reorderLevel),
-  packs: (Array.isArray(body.packs) ? body.packs : [])
-    .filter((p) => p?.name)
-    .map((p) => ({ name: text(p.name, "the pack name", 30), size: positive(p.size, "the units inside each pack") })),
+  packs: packsOf(body.packs),
+  ...image(body),
+});
+
+export const uploadItemImage = handle(async (req, res) => {
+  if (!req.file) fail("Choose a photo");
+  res.status(201).json({ url: req.file.path, publicId: req.file.filename });
 });
 
 export const listItems = handle(async (req, res) =>
@@ -247,17 +274,19 @@ export const updateItem = handle(async (req, res) => {
 export const receive = handle(async (req, res) => {
   const date = dateOf(req.body.date);
   if (date > today()) fail("The date can't be in the future");
+  const origin = originOf(req.body.origin);
   const supplier = optional(req.body.supplier, 80);
   const lines = await readLines(req.body.lines);
   const batch = new mongoose.Types.ObjectId();
   await tx(async (s) => {
     for (const l of lines)
       await post(req, s, {
-        item: l.item, type: "receive", qty: l.qty, cost: zeroUp(l.cost),
-        expiry: l.expiry ? dateOf(l.expiry) : undefined, supplier, date, batch,
+        item: l.item, type: "receive", qty: l.qty,
+        cost: origin === "bought" ? zeroUp(l.cost) : 0, // free food never has a cost
+        expiry: l.expiry ? dateOf(l.expiry) : undefined, origin, supplier, date, batch,
       });
   });
-  await log(req, "DELIVERY_RECEIVED", "KitchenMove", batch, { supplier, lines: lines.length });
+  await log(req, "DELIVERY_RECEIVED", "KitchenMove", batch, { origin, supplier, lines: lines.length });
   res.status(201).json({ batch });
 });
 
@@ -506,7 +535,8 @@ const supplyData = async (b) => {
   if (!days.length) fail("Choose the delivery days");
   return {
     item: item._id, days, qty: positive(b.qty), time: timeOf(b.time),
-    source: text(b.source, "the source"), paused: b.paused === true,
+    origin: originOf(b.origin),
+    source: text(b.source, "who it comes from"), paused: b.paused === true,
   };
 };
 
@@ -541,7 +571,10 @@ export const receiveSupply = handle(async (req, res) => {
     supply.skipped = supply.skipped.filter((d) => d !== date);
     supply.increment();
     await supply.save({ session: s });
-    return post(req, s, { item: supply.item, type: "receive", qty, supplier: supply.source, supply: supply._id, date });
+    return post(req, s, {
+      item: supply.item, type: "receive", qty, origin: supply.origin || "bought",
+      supplier: supply.source, supply: supply._id, date,
+    });
   });
   await log(req, "SUPPLY_RECEIVED", "KitchenMove", move._id, { qty });
   res.status(201).json({ move });
@@ -617,8 +650,12 @@ export const report = handle(async (req, res) => {
     }
     if (["receive", "issue", "waste"].includes(m.type) && m.item) {
       const key = String(m.item._id);
-      const row = foods.get(key) || { name: m.item.name, unit: m.item.unit, receive: 0, issue: 0, waste: 0 };
+      const row = foods.get(key) || {
+        name: m.item.name, unit: m.item.unit, receive: 0, issue: 0, waste: 0, free: {},
+      };
       row[m.type] = round(row[m.type] + Math.abs(m.qty));
+      if (m.type === "receive" && m.origin && m.origin !== "bought")
+        row.free[m.origin] = round((row.free[m.origin] || 0) + m.qty);
       foods.set(key, row);
     }
   }
