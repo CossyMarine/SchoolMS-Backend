@@ -4,6 +4,8 @@ import { protect, authorize } from "../Middlewares/auth.js";
 import Student from "../models/Student.js";
 import Teacher from "../models/Teacher.js";
 import * as c from "../controllers/sportsController.js";
+import * as st from "../controllers/sportsStockController.js";
+import { uploadMenuImage } from "../Config/cloudinary.js";
 
 const router = express.Router();
 router.use(protect, (req, res, next) => { req.body ||= {}; next(); });
@@ -13,6 +15,9 @@ const staff = (req, res, next) => (c.isSportsStaff(req.user) ? next() : deny(res
 const money = (req, res, next) =>
   (c.isSportsStaff(req.user) || c.isFinance(req.user) ? next() : deny(res));
 const admin = authorize("admin");
+const photo = (req, res, next) => uploadMenuImage.single("image")(req, res, (err) => err
+  ? res.status(400).json({ message: err.code === "LIMIT_FILE_SIZE" ? "Max file size is 5MB" : "Photo upload failed" })
+  : next());
 
 const ownOrStaff = async (req, res, next) => {
   const { borrowerType, borrowerId } = req.params;
@@ -28,9 +33,13 @@ const ownOrStaff = async (req, res, next) => {
 
 // store
 router.get("/items", staff, c.listItems);
-router.post("/items", staff, c.addStock);
-router.patch("/items/:id", staff, c.updateItem);
+router.post("/items", staff, st.createItems);
+router.post("/items/upload-image", staff, photo, st.uploadImage);
+router.patch("/items/:id", staff, st.updateItem);
 router.post("/items/:id/adjust", staff, c.adjustItem);
+router.get("/deliveries", staff, st.listDeliveries);
+router.post("/deliveries", staff, st.receive);
+router.post("/deliveries/:id/reverse", staff, st.undoDelivery);
 router.get("/moves", staff, c.listMoves);
 router.post("/moves/:id/reverse", admin, c.reverseReturn);
 
