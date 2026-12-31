@@ -3,15 +3,23 @@ import dotenv from "dotenv";
 import app from "./app.js";
 import http from "http";
 import { Server } from "socket.io";
+import { runCalendarJobs } from "./utils/calendar.js";
 
 dotenv.config();
 
 /* ========================================
    🗄️ CONNECT TO MONGODB
 ======================================== */
+const runJobs = () =>
+  runCalendarJobs().catch((err) => console.error("❌ Calendar job failed:", err.message));
+
 mongoose
   .connect(process.env.MONGO_URI)
-  .then(() => console.log("✅ MongoDB connected"))
+  .then(() => {
+    console.log("✅ MongoDB connected");
+    runJobs();
+    setInterval(runJobs, 60 * 60 * 1000); // hourly
+  })
   .catch((err) => console.log("❌ MongoDB error:", err));
 
 const PORT = process.env.PORT || 5000;
