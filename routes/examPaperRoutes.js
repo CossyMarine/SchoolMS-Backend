@@ -6,7 +6,7 @@ import { logAction } from "../models/AuditLog.js";
 import { activePapers, calculate, paperRows, excuseFor } from "../utils/assessment.js";
 import { freezePolicies } from "../utils/policies.js";
 import { gradeOf } from "../utils/results.js";
-import { loadGradings } from "../utils/grading.js";
+import { loadGradings, resolvePolicy } from "../utils/grading.js";
 
 const HELD = ["absent", "exempt", "incomplete", "retake"];
 const same = (a, b) => String(a) === String(b);
@@ -40,7 +40,7 @@ export const linkPapers = run(async (req, res) => {
   for (const cls of classes) {
     const has = (c) => c.classes.some((id) => same(id, cls._id));
     const frozen = freezePolicies(configs, cls._id);
-    if (!frozen.length) return fail(res, `No general grading policy for ${cls.name} in ${exam.academicYear}`);
+    if (!frozen.length) return fail(res, `No grading policy for ${cls.name} in ${exam.academicYear}`);
     gradings.push(...frozen);
 
     for (const c of configs.filter((x) => x.kind === "papers" && x.subject && has(x))) {
@@ -72,12 +72,16 @@ export const paperResults = run(async (req, res) => {
   if (!Array.isArray(entries) || !entries.length) return fail(res, "No marks to save");
   if (!exam.classes.some((c) => same(c, classId))) return fail(res, "This exam is not set up for that class");
 
-  if (!exam.gradings.some((g) => g.class === String(classId))) {
-    const { gradings, missing } = await loadGradings(exam.academicYear, [classId]);
-    if (missing.length) {
-      return fail(res, `Missing configuration: no active general grading policy for this class in ${exam.academicYear}`, 422);
+  if (!resolvePolicy(exam.gradings, classId, subjectId)) {
+    // only adds policies the exam doesn't have yet; frozen ones are never replaced
+    const { gradings } = await loadGradings(exam.academicYear, [classId]);
+    const keyOf = (g) => `${g.class}:${g.subject || ""}`;
+    const have = new Set(exam.gradings.map(keyOf));
+    const merged = [...exam.gradings, ...gradings.filter((g) => !have.has(keyOf(g)))];
+    if (!resolvePolicy(merged, classId, subjectId)) {
+      return fail(res, `Missing configuration: no active grading policy for this subject and class in ${exam.academicYear}`, 422);
     }
-    exam.gradings = [...exam.gradings, ...gradings];
+    exam.gradings = merged;
     await exam.save();
   }
   const setup = exam.paperSetups.find((s) => s.class === String(classId) && s.subject === String(subjectId));
