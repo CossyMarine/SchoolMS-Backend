@@ -24,6 +24,22 @@ export const uploadMenuImage = multer({
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
 });
 
+// ── School logo storage ─────────────────────────────────────────
+const schoolLogoStorage = new CloudinaryStorage({
+  cloudinary,
+  params: {
+    folder:          "schoolms/logo",
+    allowed_formats:  ["jpg", "jpeg", "png", "webp", "heic", "heif"],
+    format:           "png", // keeps transparency, converts phone formats
+    transformation:   [{ width: 600, height: 600, crop: "limit" }],
+  },
+});
+
+export const uploadSchoolLogo = multer({
+  storage: schoolLogoStorage,
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
+});
+
 // ── Kitchen notification sound storage ──────────────────────────
 // Cloudinary files audio under the "video" resource type — there's no
 // separate "audio" bucket. Keep that in mind for destroy() calls too.
