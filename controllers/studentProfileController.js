@@ -1,11 +1,11 @@
 import mongoose from "mongoose";
 import Student from "../models/Student.js";
-import School from "../models/School.js";
 import FeeInvoice from "../models/FeeInvoice.js";
 import Attendance from "../models/Attendance.js";
 import Exam from "../models/Exam.js";
 import Result from "../models/Result.js";
-import { gradeOf, idOf } from "../utils/results.js";
+import ExamStanding from "../models/ExamStanding.js";
+import { standings, idOf } from "../utils/results.js";
 import { feeContext, dueSummary } from "../utils/feeDue.js";
 
 const ATT_WINDOW_DAYS = 90;
@@ -29,6 +29,16 @@ const summariseFees = (invoices, ctx) => {
   return { ...dueSummary(invoices, ctx), invoices: rows };
 };
 
+// the published overall result, so the profile always matches the report card
+const publishedRow = async (exam, classId, studentId) => {
+  const saved = await ExamStanding.findOne({
+    exam: exam._id, student: studentId, revision: exam.revision || 1,
+  }).lean();
+  if (saved) return saved.row;
+  const { rows } = await standings(exam, classId); // approved before snapshots existed
+  return rows.find((r) => r.id === String(studentId));
+};
+
 // GET /api/students/:id/profile — everything the admin "view student" modal shows
 export const getStudentProfile = async (req, res) => {
   try {
@@ -42,7 +52,6 @@ export const getStudentProfile = async (req, res) => {
       .lean();
     if (!student) return res.status(404).json({ message: "Student not found" });
 
-    const school = await School.getConfig();
     const since = new Date(Date.now() - ATT_WINDOW_DAYS * 864e5);
 
     const [ctx, invoices, attRows, approvedExams] = await Promise.all([
@@ -61,7 +70,6 @@ export const getStudentProfile = async (req, res) => {
         },
       ]),
       Exam.find({ status: "approved" })
-        .select("name term academicYear gradings")
         .sort({ createdAt: -1 })
         .lean(),
     ]);
@@ -85,23 +93,27 @@ export const getStudentProfile = async (req, res) => {
     const byExam = new Map(perExam.map((r) => [idOf(r._id), r]));
     const sat = approvedExams.filter((e) => byExam.has(idOf(e))); // newest first
 
-    const exams = sat.map((e) => {
-      const row = byExam.get(idOf(e));
-      return {
-        id: idOf(e),
-        name: e.name,
-        term: e.term,
-        academicYear: e.academicYear,
-        mean: r1(row.mean),
-        grade: gradeOf(e, row.class, row.mean, school.gradingSystem).grade,
-        subjects: row.subjects,
-      };
-    });
+    const exams = await Promise.all(
+      sat.map(async (e) => {
+        const row = byExam.get(idOf(e));
+        const published = await publishedRow(e, row.class, student._id);
+        const mean = published ? published.mean : row.mean;
+        return {
+          id: idOf(e),
+          name: e.name,
+          term: e.term,
+          academicYear: e.academicYear,
+          mean: typeof mean === "number" ? r1(mean) : null,
+          grade: published?.grade ?? null,
+          subjects: row.subjects,
+        };
+      })
+    );
 
-    const count = total(perExam, "subjects");
-    const overall = count ? perExam.reduce((a, r) => a + r.mean * r.subjects, 0) / count : null;
-    // the overall grade follows the latest exam's policy
-    const latest = sat[0];
+    // weighted by subject count; exams without a percentage (competency) are left out
+    const scored = exams.filter((e) => e.mean !== null);
+    const count = total(scored, "subjects");
+    const overall = count ? scored.reduce((a, e) => a + e.mean * e.subjects, 0) / count : null;
 
     res.json({
       student,
@@ -114,9 +126,7 @@ export const getStudentProfile = async (req, res) => {
       },
       academics: {
         mean: overall === null ? null : r1(overall),
-        grade: latest
-          ? gradeOf(latest, byExam.get(idOf(latest)).class, overall, school.gradingSystem).grade
-          : null,
+        grade: exams[0]?.grade ?? null, // latest published exam
         exams,
       },
     });
