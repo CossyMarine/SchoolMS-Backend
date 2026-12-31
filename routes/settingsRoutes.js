@@ -8,10 +8,20 @@ import {
   listAuditLogs, changePassword,
 } from "../controllers/settingsController.js";
 import { addAnnouncement, deleteAnnouncement } from "../controllers/announcementController.js";
+import { uploadLogo } from "../controllers/logoController.js";
+import { uploadSchoolLogo } from "../Config/cloudinary.js";
 
 const router = express.Router();
 router.use(protect, authorize("admin"));
 
+const logoFile = (req, res, next) =>
+  uploadSchoolLogo.single("logo")(req, res, (err) =>
+    err
+      ? res.status(400).json({ message: err.code === "LIMIT_FILE_SIZE" ? "Max file size is 5MB" : "Logo upload failed" })
+      : next()
+  );
+
+router.post("/logo", logoFile, uploadLogo);
 router.patch("/profile", updateProfile);
 router.patch("/system", updateSystem);
 
