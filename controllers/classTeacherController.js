@@ -6,8 +6,7 @@ import Result from "../models/Result.js";
 import ReportRemark from "../models/ReportRemark.js";
 import Attendance from "../models/Attendance.js";
 import { dueByStudent } from "../utils/feeDue.js";
-
-const r1 = (n) => Math.round(n * 10) / 10;
+import { standings } from "../utils/results.js";
 
 /** GET /api/teachers/my-class?examId= */
 export const getMyClass = async (req, res) => {
@@ -57,26 +56,28 @@ export const getMyClass = async (req, res) => {
   const remarkBy = new Map(remarks.map((r) => [String(r.student), r.remark]));
   const attBy = new Map(attendance.map((a) => [String(a._id), Math.round((a.present / a.days) * 100)]));
 
+  const full = exam ? await Exam.findById(exam._id).lean() : null;
+  const ranked = full ? (await standings(full, own.class._id)).rows : [];
+  const standing = new Map(ranked.map((r) => [r.id, r]));
+
   const rows = students.map((s) => {
     const id = String(s._id);
-    const scores = marks.get(id) || {};
-    const values = Object.values(scores);
+    const st = standing.get(id);
     return {
       id,
       admissionNumber: s.admissionNumber,
       name: `${s.firstName} ${s.lastName}`,
-      scores,
-      mean: values.length ? r1(values.reduce((a, b) => a + b, 0) / values.length) : null,
+      scores: marks.get(id) || {},
+      mean: st?.mean ?? null,
+      grade: st?.grade ?? null,
+      passed: st?.passed ?? null,
+      suggestedRemark: st?.suggestedRemark || "",
+      position: (own.stream ? st?.streamRank : st?.rank) ?? null,
       attendance: attBy.get(id) ?? null,
       balance: fees.get(id)?.totalDue || 0,
       remark: remarkBy.get(id) || "",
     };
   });
-
-  // equal means share a position
-  for (const row of rows) {
-    row.position = row.mean === null ? null : 1 + rows.filter((o) => o.mean > row.mean).length;
-  }
 
   res.json({
     classId: own.class._id,
