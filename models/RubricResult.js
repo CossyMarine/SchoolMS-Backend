@@ -8,8 +8,8 @@ const schema = new mongoose.Schema(
     class: { type: ObjectId, ref: "Class", required: true },
     student: { type: ObjectId, ref: "Student", required: true },
     subject: { type: ObjectId, ref: "Subject", required: true },
-    // names and labels are copied so later rubric edits don't change old reports
-    ratings: [{ _id: false, criterionId: String, criterion: String, code: String, label: String }],
+    // copied so later rubric edits don't change old reports
+    ratings: [{ _id: false, criterionId: String, criterion: String, code: String, label: String, description: String, points: Number }],
     comment: { type: String, default: "", maxlength: 1000 },
     enteredBy: { type: ObjectId, ref: "User" },
   },
