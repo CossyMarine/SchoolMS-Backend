@@ -5,7 +5,7 @@ import Exam from "../models/Exam.js";
 import Result from "../models/Result.js";
 import ReportRemark from "../models/ReportRemark.js";
 import Attendance from "../models/Attendance.js";
-import FeeInvoice from "../models/FeeInvoice.js";
+import { dueByStudent } from "../utils/feeDue.js";
 
 const r1 = (n) => Math.round(n * 10) / 10;
 
@@ -42,10 +42,7 @@ export const getMyClass = async (req, res) => {
         },
       },
     ]),
-    FeeInvoice.aggregate([
-      { $match: { student: { $in: ids } } },
-      { $group: { _id: "$student", balance: { $sum: "$balance" } } },
-    ]),
+    dueByStudent(ids), // school fees due now, including earlier years
   ]);
 
   const subjects = new Map();
@@ -59,7 +56,6 @@ export const getMyClass = async (req, res) => {
 
   const remarkBy = new Map(remarks.map((r) => [String(r.student), r.remark]));
   const attBy = new Map(attendance.map((a) => [String(a._id), Math.round((a.present / a.days) * 100)]));
-  const feeBy = new Map(fees.map((f) => [String(f._id), f.balance]));
 
   const rows = students.map((s) => {
     const id = String(s._id);
@@ -72,7 +68,7 @@ export const getMyClass = async (req, res) => {
       scores,
       mean: values.length ? r1(values.reduce((a, b) => a + b, 0) / values.length) : null,
       attendance: attBy.get(id) ?? null,
-      balance: Math.max(0, feeBy.get(id) || 0),
+      balance: fees.get(id)?.totalDue || 0,
       remark: remarkBy.get(id) || "",
     };
   });
