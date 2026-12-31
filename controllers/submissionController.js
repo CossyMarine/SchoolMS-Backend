@@ -13,6 +13,7 @@ const snapshot = (r) =>
   r && {
     scores: (r.scores || []).map((s) => [s.componentName, s.score]),
     papers: (r.paperScores || []).map((p) => [p.name, p.state === "entered" ? p.score : p.state]),
+    states: (r.componentStates || []).map((c) => [c.name, c.state]),
     comment: r.teacherComment || "",
   };
 
