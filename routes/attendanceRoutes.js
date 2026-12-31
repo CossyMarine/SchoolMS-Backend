@@ -2,7 +2,14 @@
 import express from "express";
 import mongoose from "mongoose";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
-import { recordAttendance, getAttendanceForDay, getStudentAttendanceSummary } from "../controllers/attendanceController.js";
+import {
+  recordAttendance,
+  getAttendanceForDay,
+  getStudentAttendanceSummary,
+  getRegisterStatus,
+  getOverview,
+  getRankings,
+} from "../controllers/attendanceController.js";
 import { requireClassTeacher } from "../controllers/rosterController.js";
 import Student from "../models/Student.js";
 import Teacher from "../models/Teacher.js";
@@ -16,7 +23,7 @@ const deny = (res) => res.status(403).json({ message: "You don't have access to 
 const canRecord = (req, res, next) =>
   req.user.role === "teacher" ? requireClassTeacher(req, res, next) : checkPermission("attendance")(req, res, next);
 
-// a day's register: admin, permitted moderators, or that class's teacher
+// a class register: admin, permitted moderators, or that class's teacher
 const canViewDay = async (req, res, next) => {
   if (req.user.role !== "teacher") return checkPermission("attendance")(req, res, next);
   try {
@@ -30,10 +37,11 @@ const canViewDay = async (req, res, next) => {
 
 // one student's summary: the student, their guardians, their teachers or permitted staff
 const canViewStudent = async (req, res, next) => {
-  if (["admin", "moderator"].includes(req.user.role)) return checkPermission("attendance")(req, res, next);
   try {
     const { studentId } = req.params;
     if (!mongoose.isValidObjectId(studentId)) return res.status(400).json({ message: "Invalid student" });
+    if (["admin", "moderator"].includes(req.user.role)) return checkPermission("attendance")(req, res, next);
+
     const student = await Student.findById(studentId).select("user class stream guardians.user").lean();
     if (!student) return res.status(404).json({ message: "Student not found" });
 
@@ -54,8 +62,14 @@ const canViewStudent = async (req, res, next) => {
   }
 };
 
-router.post("/", authorize("admin", "teacher", "moderator"), canRecord, recordAttendance);
-router.get("/", authorize("admin", "teacher", "moderator"), canViewDay, getAttendanceForDay);
+const staffRoles = authorize("admin", "teacher", "moderator");
+const officeOnly = [authorize("admin", "moderator"), checkPermission("attendance")];
+
+router.post("/", staffRoles, canRecord, recordAttendance);
+router.get("/", staffRoles, canViewDay, getAttendanceForDay);
+router.get("/status", staffRoles, canViewDay, getRegisterStatus);
+router.get("/overview", ...officeOnly, getOverview);
+router.get("/rankings", ...officeOnly, getRankings);
 router.get("/student/:studentId/summary", canViewStudent, getStudentAttendanceSummary);
 
 export default router;
