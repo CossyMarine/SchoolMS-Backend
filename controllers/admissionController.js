@@ -13,8 +13,6 @@ import { billNewStudents } from "./feeStructureController.js";
 const text = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 const bad = (message) => ({ status: 400, message });
 const streamNames = (c) => (c.streams || []).map((s) => (typeof s === "string" ? s : s.name));
-const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const words = (s) => text(s).toLowerCase().split(" ").filter(Boolean);
 
 function splitName(fullName) {
   const [firstName, ...rest] = tidyName(fullName).split(" ");
@@ -47,40 +45,6 @@ function checkYear(school, academicYear, date) {
   return Boolean(derived && derived !== academicYear);
 }
 
-// Possible matches only. A person always makes the final decision.
-async function findDuplicates(fullName, dateOfBirth) {
-  const tokens = words(fullName);
-  if (tokens.length < 2) return [];
-
-  const sameName = {
-    $and: tokens.map((t) => {
-      const rx = new RegExp(`(^|\\s)${escapeRegex(t)}($|\\s)`, "i");
-      return { $or: [{ firstName: rx }, { lastName: rx }] };
-    }),
-  };
-  const found = await Student.find({ $or: [sameName, ...(dateOfBirth ? [{ dateOfBirth }] : [])] })
-    .select("admissionNumber firstName lastName dateOfBirth class status")
-    .populate("class", "name")
-    .lean();
-
-  return found
-    .filter((s) => {
-      const theirs = words(`${s.firstName} ${s.lastName}`);
-      const shared = tokens.filter((t) => theirs.includes(t)).length;
-      const sameDob = dateOfBirth && s.dateOfBirth?.getTime() === dateOfBirth.getTime();
-      return shared === tokens.length || (sameDob && shared >= 2);
-    })
-    .slice(0, 5)
-    .map((s) => ({
-      id: s._id,
-      admissionNumber: s.admissionNumber,
-      name: `${s.firstName} ${s.lastName}`,
-      dateOfBirth: s.dateOfBirth?.toISOString().slice(0, 10) || null,
-      className: s.class?.name || "",
-      status: s.status,
-    }));
-}
-
 function resolveGender(settings, body) {
   if (settings.genderMode === "allMale") return "male";
   if (settings.genderMode === "allFemale") return "female";
@@ -110,13 +74,13 @@ async function resolveBoarding(settings, body, learner) {
 
 const fail = (res, err, fallback) => {
   if (err.code === 11000) return res.status(409).json({ message: "Admission number already in use" });
-  res.status(err.status || 500).json({ message: err.status ? err.message : fallback });
+  res.status(err.status || 500).json({ message: err.status ? err.message : fallback, error: err.message });
 };
 
 // POST /api/students
 export const admitStudent = async (req, res) => {
   try {
-    const { classId, stream, academicYear, confirmDuplicate } = req.body;
+    const { classId, stream, academicYear } = req.body;
     if (!classId || !academicYear) throw bad("Class and academic year are required");
 
     const { firstName, lastName } = splitName(req.body.fullName);
@@ -142,11 +106,7 @@ export const admitStudent = async (req, res) => {
     const gender = resolveGender(settings, req.body);
     const { boardingStatus, dorm } = await resolveBoarding(settings, req.body, { gender, class: classId });
 
-    const duplicates = await findDuplicates(`${firstName} ${lastName}`, dateOfBirth);
-    if (duplicates.length && !confirmDuplicate) {
-      return res.status(409).json({ message: "This learner may already be registered", duplicates });
-    }
-
+    // names may repeat; only the admission number must be unique
     let admissionNumber = text(req.body.admissionNumber);
     if (admissionNumber) {
       if (await Student.exists({ admissionNumber })) {
@@ -187,12 +147,7 @@ export const admitStudent = async (req, res) => {
       action: "STUDENT_ADMITTED",
       targetType: "Student",
       targetId: student._id,
-      details: {
-        admissionNumber,
-        class: classDoc.name,
-        warnings,
-        duplicatesOverridden: duplicates.map((d) => d.admissionNumber),
-      },
+      details: { admissionNumber, class: classDoc.name, warnings },
       req,
     });
 
