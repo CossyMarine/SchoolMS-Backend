@@ -167,7 +167,7 @@ export async function examStandings(exam) {
           descriptor: overall.descriptor,
           counts: overall.counts,
           gradeMissing: !!(rule.overall?.policy && !rule.overall.bands),
-          basis: `${method}:${rule.overall?.policy || general?.family || general?.name || ""}:${rule.overall?.bestN || 0}`,
+          basis: `${method}:${rule.overall?.policy || general?.family || general?.name || classId}:${rule.overall?.bestN || 0}`,
           showLevel: !!settings.level,
           showSchool: !!settings.school,
           tie,
