@@ -73,5 +73,6 @@ router.get("/class", staffRoles, canViewDay, getClassAttendance);
 router.get("/overview", ...officeOnly, getOverview);
 router.get("/rankings", ...officeOnly, getRankings);
 router.get("/student/:studentId/summary", canViewStudent, getStudentAttendanceSummary);
+router.get("/class/:classId", ...officeOnly, getClassDetail);
 
 export default router;
