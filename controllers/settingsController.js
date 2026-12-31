@@ -120,6 +120,13 @@ function parseTerms(terms) {
     });
   }
   if (out.filter((t) => t.isCurrent).length > 1) return { error: "Only one term can be current" };
+
+  const dated = out.filter((t) => t.startDate && t.endDate).sort((a, b) => a.startDate - b.startDate);
+  for (let i = 1; i < dated.length; i++) {
+    if (dated[i].startDate <= dated[i - 1].endDate) {
+      return { error: `${dated[i - 1].name} and ${dated[i].name} overlap` };
+    }
+  }
   return { terms: out };
 }
 
@@ -188,6 +195,7 @@ export const updateYear = async (req, res) => {
       y.terms = parsed.terms;
     }
 
+    y.isDraft = false; // an admin has reviewed it
     await school.save();
     await logAction({ actor: req.user, action: "ACADEMIC_YEAR_UPDATED", targetType: "School", targetId: school._id, details: { year: y.year }, req });
     res.json({ academicYears: school.academicYears });
