@@ -293,5 +293,11 @@ export const getStudentReportCard = run(async (req, res) => {
     competency: rubrics.length ? competencySummary(rubrics) : null,
     official: await officialGrades(exam, classId, results),
     layout: layouts.find((l) => l.class) || layouts[0] || null,
+    subjectMeans: Object.fromEntries(
+      [...new Set(rows.flatMap((r) => r.subjectResults.map((s) => s.subject)))].map((id) => [
+        id,
+        meanOf(rows.flatMap((r) => r.subjectResults.filter((s) => s.subject === id).map((s) => s.percentage))),
+      ])
+    ),
   });
 });
