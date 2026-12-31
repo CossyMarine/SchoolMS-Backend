@@ -77,7 +77,9 @@ export function calculate(config, marks) {
 
   const missing = rows.filter((r) => r.p.required !== false && blank(r.score)).map((r) => r.p.name);
   const taken = rows.filter((r) => !blank(r.score));
-  if (missing.length || !taken.length || (config.method === "bestOf" && taken.length < config.bestOf)) {
+  // exempt papers were already removed, so "best of" can't ask for more papers than remain
+  const needed = config.method === "bestOf" ? Math.min(config.bestOf, rows.length) : 1;
+  if (missing.length || !taken.length || taken.length < needed) {
     return { complete: false, missing, percentage: null, marks: null };
   }
 
