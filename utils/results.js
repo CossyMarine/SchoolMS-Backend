@@ -84,6 +84,7 @@ export async function examStandings(exam) {
     const bands =
       rule.overall?.bands ||
       (!rule.overall?.policy && ["mean", "competency"].includes(method) ? general?.bands : null);
+    const passMark = rule.overall?.bands ? rule.overall.passMark : bands ? general?.passMark : null;
     const listed = (exam.subjects || []).filter((s) => s.class === classId);
     const everySubject = [...new Set(inClass.map((r) => idOf(r.subject)))];
     const level = classes.find((c) => idOf(c) === classId)?.level || "";
@@ -165,6 +166,8 @@ export async function examStandings(exam) {
           meanPoints: overall.meanPoints,
           grade: overall.grade,
           descriptor: overall.descriptor,
+          suggestedRemark: overall.remark || "",
+          passed: typeof passMark === "number" && overall.value !== null ? overall.value >= passMark : null,
           counts: overall.counts,
           gradeMissing: !!(rule.overall?.policy && !rule.overall.bands),
           basis: `${method}:${rule.overall?.policy || general?.family || general?.name || classId}:${rule.overall?.bestN || 0}`,
