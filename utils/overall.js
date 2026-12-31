@@ -14,7 +14,9 @@ export async function attachOverallPolicies(rules, academicYear) {
   return rules.map((r) => {
     if (!r.overall?.policy || r.overall.bands) return r;
     const p = found.find((c) => String(c.family) === String(r.overall.policy));
-    return p ? { ...r, overall: { ...r.overall, bands: p.bands, policyName: p.name, policyVersion: p.version } } : r;
+    return p
+      ? { ...r, overall: { ...r.overall, bands: p.bands, passMark: p.passMark, policyName: p.name, policyVersion: p.version } }
+      : r;
   });
 }
 
@@ -53,6 +55,7 @@ export function overallOf(subjects, rule = {}, bands = null) {
     value: null,
     grade: null,
     descriptor: null,
+    remark: null,
   };
   out.value = { mean: out.mean, total: out.total, points: out.totalPoints, meanPoints: out.meanPoints }[method] ?? null;
   if (!enough || method === "none" || !bands) return out;
@@ -67,6 +70,7 @@ export function overallOf(subjects, rule = {}, bands = null) {
   }
   out.grade = band?.grade ?? null;
   out.descriptor = band?.descriptor ?? null;
+  out.remark = band?.description ?? null;
   return out;
 }
 
