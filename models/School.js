@@ -19,8 +19,8 @@ const feeTypeSchema = new mongoose.Schema(
 const termSchema = new mongoose.Schema(
   {
     name: { type: String, required: true }, // "Term 1"
-    startDate: Date,
-    endDate: Date,
+    startDate: Date, // opening day
+    endDate: Date, // closing day
     isCurrent: { type: Boolean, default: false },
   },
   { _id: true }
@@ -31,6 +31,7 @@ const academicYearSchema = new mongoose.Schema(
     year: { type: String, required: true }, // "2026"
     terms: [termSchema],
     isCurrent: { type: Boolean, default: false },
+    isDraft: { type: Boolean, default: false }, // auto-generated, not yet reviewed by an admin
   },
   { _id: true }
 );
@@ -71,6 +72,9 @@ const schoolSchema = new mongoose.Schema(
     // Academic structure — fully configurable, never hardcoded
     academicYears: [academicYearSchema],
     feeTypes: [feeTypeSchema],
+
+    // Registers are enforced from this day (YYYY-MM-DD). null = not enforced yet
+    attendanceStartDate: { type: String, default: null },
 
     // Admission number format, e.g. "ADM-{YEAR}-{SEQ:3}"
     admissionNumberFormat: { type: String, default: "ADM-{YEAR}-{SEQ}" },
