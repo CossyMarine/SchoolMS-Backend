@@ -2,12 +2,10 @@ import express from "express";
 import mongoose from "mongoose";
 import { protect, authorize, checkPermission } from "../Middlewares/auth.js";
 import { requireSubjectAssignment, requireClassAccess } from "../Middlewares/teacherScope.js";
-import {
-  createExam, deleteExam, enterResults, getClassPerformanceSummary,
-} from "../controllers/examController.js";
+import { createExam, deleteExam, getClassPerformanceSummary } from "../controllers/examController.js";
 import { listExams } from "../controllers/analyticsController.js";
 import {
-  approveExam, blockIncomplete, getExamSummary, getStudentReportCard,
+  approveExam, blockIncomplete, reopenExam, getExamSummary, getStudentReportCard, getBroadsheet, getExamAnalytics,
 } from "../controllers/resultsController.js";
 import {
   blockSubmitted, trackChanges, submitMarks, returnMarks, listSubmissions, listHistory, requireSubmitted,
@@ -28,7 +26,6 @@ router.use(protect);
 const examAdmin = [authorize("admin", "moderator"), checkPermission("results")];
 const staff = authorize("admin", "moderator", "teacher");
 
-// marks screens need incomplete results too
 const classResults = async (req, res) => {
   const { examId, classId } = req.params;
   if (!mongoose.isValidObjectId(examId) || !mongoose.isValidObjectId(classId)) {
@@ -64,8 +61,10 @@ router.post("/:examId/publish", ...examAdmin, publishExam);
 router.get("/:examId/overview", ...examAdmin, examOverview);
 router.post("/:examId/papers", ...examAdmin, linkPapers);
 router.get("/:examId/summary", ...examAdmin, getExamSummary);
-router.post("/:examId/results", requireSubjectAssignment, examAllows, blockSubmitted, trackChanges, paperResults, enterResults);
+router.get("/:examId/analytics", ...examAdmin, getExamAnalytics);
+router.post("/:examId/results", requireSubjectAssignment, examAllows, blockSubmitted, trackChanges, paperResults);
 router.post("/:examId/approve", ...examAdmin, blockIncomplete, requireSubmitted, approveExam);
+router.post("/:examId/reopen", authorize("admin"), reopenExam);
 
 router.post("/:examId/submissions", requireSubjectAssignment, submitMarks);
 router.get("/:examId/submissions", staff, listSubmissions);
@@ -77,6 +76,7 @@ router.get("/:examId/class/:classId/remarks", staff, listClassRemarks);
 router.get("/:examId/student/:studentId/remark", getStudentRemark);
 
 router.get("/:examId/student/:studentId", getStudentReportCard);
+router.get("/:examId/class/:classId/broadsheet", staff, requireClassAccess, getBroadsheet);
 router.get("/:examId/class/:classId", staff, requireClassAccess, classResults);
 
 export default router;
