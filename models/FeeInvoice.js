@@ -2,11 +2,26 @@
 import mongoose from "mongoose";
 import { applyCover, pickRecord, cmpPeriod } from "../utils/sponsorCover.js";
 
+// What happened before the system was used. History only: just `balance` is billed.
+const openingSchema = new mongoose.Schema(
+  {
+    billed: Number,
+    paid: Number,
+    balance: Number,
+    at: { type: Date, default: Date.now },
+    by: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    byName: String,
+  },
+  { _id: false }
+);
+
 const lineItemSchema = new mongoose.Schema(
   {
     feeTypeId: { type: mongoose.Schema.Types.ObjectId, required: true }, // FeeStructure._id (older lines: School.feeTypes._id)
     name: { type: String, required: true }, // snapshot at billing time — survives renames
     kind: { type: String, enum: ["fee", "extra", "arrears"], default: "fee" },
+    separate: { type: Boolean, default: false }, // extra charge kept off the fee balance
+    opening: openingSchema, // arrears lines brought in from before the system
     amountExpected: { type: Number, required: true },
     amountPaid: { type: Number, default: 0 },
     sponsored: { type: Number, default: 0 }, // school-covered share, already taken off amountExpected
@@ -24,6 +39,7 @@ const feeInvoiceSchema = new mongoose.Schema(
     term: { type: String, required: true },
     lineItems: [lineItemSchema],
 
+    // totals cover every line, separate extras included
     totalExpected: { type: Number, default: 0 },
     totalPaid: { type: Number, default: 0 },
     balance: { type: Number, default: 0 },
