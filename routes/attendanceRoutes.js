@@ -9,6 +9,7 @@ import {
   getRegisterStatus,
   getOverview,
   getClassAttendance,
+  getClassDetail,
   getRankings,
 } from "../controllers/attendanceController.js";
 import { requireClassTeacher } from "../controllers/rosterController.js";
