@@ -1,6 +1,6 @@
 const idOf = (v) => String(v?._id ?? v);
 
-/** Grading entries to freeze on an exam for one class; [] if there is no general policy */
+/** Grading entries to freeze on an exam for one class; [] if the class has no subject or general policy */
 export function freezePolicies(configs, classId) {
   const grading = configs.filter((c) => c.kind === "grading" && c.purpose !== "overall");
   const pick = (subject) => {
@@ -24,10 +24,9 @@ export function freezePolicies(configs, classId) {
   });
 
   const general = pick(null);
-  if (!general) return [];
   const subjects = new Set(grading.filter((c) => c.subject).map((c) => idOf(c.subject)));
   return [
-    entry(general),
+    ...(general ? [entry(general)] : []),
     ...[...subjects].flatMap((s) => (pick(s) ? [entry(pick(s), s)] : [])),
   ];
 }
