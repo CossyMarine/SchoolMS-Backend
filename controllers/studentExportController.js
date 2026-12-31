@@ -6,9 +6,9 @@ import mongoose from "mongoose";
 import ExcelJS from "exceljs";
 import Student from "../models/Student.js";
 import School from "../models/School.js";
-import FeeInvoice from "../models/FeeInvoice.js";
 import { logAction } from "../models/AuditLog.js";
 import { pickExtras, extraColumns } from "../utils/studentExtras.js";
+import { dueByStudent } from "../utils/feeDue.js";
 
 const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
 const MAX_EXPORT = 20000;
@@ -59,13 +59,10 @@ export const exportStudents = async (req, res) => {
     const needFees = groups.has("fees") || fee === "owing" || fee === "cleared";
     const fees = new Map();
     if (needFees && students.length) {
-      const match = { student: { $in: students.map((s) => s._id) } };
-      if (year) match.academicYear = year;
-      const rows = await FeeInvoice.aggregate([
-        { $match: match },
-        { $group: { _id: "$student", billed: { $sum: "$totalExpected" }, paid: { $sum: "$totalPaid" } } },
-      ]);
-      rows.forEach((r) => fees.set(String(r._id), { billed: r.billed, paid: r.paid, balance: Math.max(0, r.billed - r.paid) }));
+      const due = await dueByStudent(students.map((s) => s._id));
+      for (const [id, f] of due) {
+        if (f.hasInvoice) fees.set(id, { billed: f.billed, paid: f.paid, balance: f.totalDue });
+      }
     }
     if (fee === "owing") students = students.filter((s) => (fees.get(String(s._id))?.balance || 0) > 0);
     if (fee === "cleared") students = students.filter((s) => fees.has(String(s._id)) && fees.get(String(s._id)).balance <= 0);
