@@ -12,6 +12,14 @@ const COLUMNS = [
 ];
 const today = () => new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Nairobi" });
 
+// school fees only; separate extra charges are left out
+const feesOnly = (invoice) => {
+  const lines = invoice.lineItems.filter((li) => !li.separate);
+  const totalExpected = sum(lines, "amountExpected");
+  const totalPaid = sum(lines, "amountPaid");
+  return { ...invoice, totalExpected, totalPaid, balance: totalExpected - totalPaid };
+};
+
 async function buildReport({ period = "term", classId, stream, owing, stamp = "date" }) {
   const school = await School.getConfig();
   const year = school.academicYears.find((y) => y.isCurrent);
@@ -23,8 +31,9 @@ async function buildReport({ period = "term", classId, stream, owing, stamp = "d
 
   const students = await Student.find({ status: "active", ...(classId && { class: classId }), ...(stream && { stream }) })
     .select("admissionNumber firstName lastName class stream").populate("class", "name").lean();
-  const invoices = await FeeInvoice.find({ student: { $in: students.map((s) => s._id) } })
-    .select("student academicYear term totalExpected totalPaid balance").lean();
+  const invoices = (await FeeInvoice.find({ student: { $in: students.map((s) => s._id) } })
+    .select("student academicYear term lineItems.amountExpected lineItems.amountPaid lineItems.separate").lean())
+    .map(feesOnly);
   const byStudent = new Map();
   for (const i of invoices) {
     const key = String(i.student);
