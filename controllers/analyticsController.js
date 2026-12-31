@@ -17,18 +17,19 @@ const run = (handler) => async (req, res) => {
 const passMark = (exam, r) => {
   const mine = exam.gradings?.filter((g) => g.class === idOf(r.class)) || [];
   const policy = mine.find((g) => g.subject === idOf(r.subject)) || mine.find((g) => !g.subject);
-  return policy?.passMark ?? 50;
+  return policy?.passMark ?? null;
 };
 
 const stats = (exam, list) => {
   if (!list.length) return { resultsCount: 0, mean: null, passRate: null, grades: {} };
   const grades = {};
   list.forEach((r) => r.grade && (grades[r.grade] = (grades[r.grade] || 0) + 1));
-  const passed = list.filter((r) => r.totalPercentage >= passMark(exam, r)).length;
+  const judged = list.filter((r) => passMark(exam, r) !== null);
+  const passed = judged.filter((r) => r.totalPercentage >= passMark(exam, r)).length;
   return {
     resultsCount: list.length,
     mean: round2(list.reduce((t, r) => t + r.totalPercentage, 0) / list.length),
-    passRate: Math.round((passed / list.length) * 100),
+    passRate: judged.length ? Math.round((passed / judged.length) * 100) : null,
     grades,
   };
 };
@@ -109,7 +110,7 @@ export const getStudentProgress = run(async (req, res) => {
         last.set(key, r.totalPercentage);
         return {
           name: r.subject?.name, score: r.totalPercentage, grade: r.grade, change,
-          needsSupport: r.totalPercentage < passMark(e, r),
+          needsSupport: passMark(e, r) !== null && r.totalPercentage < passMark(e, r),
         };
       }),
     });
