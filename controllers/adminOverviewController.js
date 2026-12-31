@@ -15,6 +15,7 @@ import Exam from "../models/Exam.js";
 import Result from "../models/Result.js";
 import AuditLog from "../models/AuditLog.js";
 import { computeGrade } from "../utils/grading.js";
+import { feeContext } from "../utils/feeDue.js";
 
 const DAY = 864e5;
 const WEEKS = 8;
@@ -35,6 +36,27 @@ const classCapacity = (c) => {
   return c.capacity || null;
 };
 
+// school fees per student; a term counts as owed once it has started
+const feesByStudent = (invoices, isUpcoming) => {
+  const map = new Map();
+  for (const i of invoices) {
+    const due = !isUpcoming(i);
+    for (const li of i.lineItems) {
+      if (li.separate) continue;
+      const key = String(i.student);
+      const f = map.get(key) || { billed: 0, paid: 0, duePaid: 0, balance: 0 };
+      f.paid += li.amountPaid;
+      if (due) {
+        f.billed += li.amountExpected;
+        f.duePaid += li.amountPaid;
+        f.balance += Math.max(0, li.amountExpected - li.amountPaid);
+      }
+      map.set(key, f);
+    }
+  }
+  return map;
+};
+
 export const getAdminOverview = async (req, res) => {
   try {
     const { classId } = req.query;
@@ -52,7 +74,7 @@ export const getAdminOverview = async (req, res) => {
     endOfToday.setHours(24, 0, 0, 0);
     const payFrom = new Date(endOfToday.getTime() - WEEKS * 7 * DAY);
 
-    const [classes, students, teachers, staff, invoices, attRows, exams, activity] = await Promise.all([
+    const [classes, students, teachers, staff, invoices, ctx, attRows, exams, activity] = await Promise.all([
       Class.find().sort({ order: 1, name: 1 }).lean(),
       Student.find({ status: "active" }).select("admissionNumber firstName lastName class stream").lean(),
       Teacher.find({ isActive: true }).populate("user", "fullName").lean(),
@@ -60,17 +82,10 @@ export const getAdminOverview = async (req, res) => {
         .select("fullName role moderatorTitle isActive")
         .sort({ role: 1, fullName: 1 })
         .lean(),
-      FeeInvoice.aggregate([
-        { $match: yearFilter },
-        {
-          $group: {
-            _id: "$student",
-            billed: { $sum: "$totalExpected" },
-            paid: { $sum: "$totalPaid" },
-            balance: { $sum: "$balance" },
-          },
-        },
-      ]),
+      FeeInvoice.find(yearFilter)
+        .select("student academicYear term lineItems.amountExpected lineItems.amountPaid lineItems.separate")
+        .lean(),
+      feeContext(),
       Attendance.aggregate([
         { $match: { date: { $gte: attSince } } },
         { $unwind: "$records" },
@@ -113,7 +128,7 @@ export const getAdminOverview = async (req, res) => {
       .lean();
     const subjectName = new Map(subjectDocs.map((s) => [String(s._id), s.name]));
 
-    const feeBy = new Map(invoices.map((i) => [String(i._id), i]));
+    const feeBy = feesByStudent(invoices, ctx.isUpcoming);
     const attBy = new Map(attRows.map((a) => [String(a._id), a]));
     const meanBy = new Map(studentMeans.map((m) => [String(m._id), m.mean]));
     const classById = new Map(classes.map((c) => [String(c._id), c]));
@@ -133,7 +148,8 @@ export const getAdminOverview = async (req, res) => {
         hasInvoice: !!f,
         billed: f?.billed || 0,
         paid: f?.paid || 0,
-        balance: Math.max(0, f?.balance || 0),
+        duePaid: f?.duePaid || 0,
+        balance: f?.balance || 0,
         attDays: a?.days || 0,
         attPresent: a?.present || 0,
         attPct: a ? pct(a.present, a.days) : null,
@@ -180,7 +196,7 @@ export const getAdminOverview = async (req, res) => {
         billed,
         collected: paid,
         arrears: sum(mine, (r) => r.balance),
-        collectionRate: billed ? pct(paid, billed) : null,
+        collectionRate: billed ? pct(sum(mine, (r) => r.duePaid), billed) : null,
         attendance: days ? pct(sum(mine, (r) => r.attPresent), days) : null,
         meanScore: means.length ? r1(avg(means)) : null,
       };
@@ -202,7 +218,7 @@ export const getAdminOverview = async (req, res) => {
       collected,
       arrears: sum(scoped, (r) => r.balance),
       owing: scoped.filter((r) => r.balance > 0).length,
-      collectionRate: billed ? pct(collected, billed) : 0,
+      collectionRate: pct(sum(scoped, (r) => r.duePaid), billed),
       attendance: attDaysTotal ? pct(sum(scoped, (r) => r.attPresent), attDaysTotal) : null,
       meanScore: scopedMeans.length ? r1(avg(scopedMeans.map((r) => r.mean))) : null,
       markedStudents: scopedMeans.length,
