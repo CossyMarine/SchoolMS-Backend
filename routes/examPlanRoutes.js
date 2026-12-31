@@ -58,7 +58,7 @@ async function gather(academicYear, classIds) {
       if (c) {
         setups.push({
           ...key, className: cls.name, subjectName: l.subject.name,
-          name: c.name, version: c.version, method: c.method, bestOf: c.bestOf,
+          name: c.name, version: c.version, method: c.method, bestOf: c.bestOf, outOf: c.outOf,
           papers: c.papers.map((p) => ({ ...p, _id: String(p._id) })),
         });
       }
