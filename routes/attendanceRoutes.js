@@ -8,6 +8,7 @@ import {
   getStudentAttendanceSummary,
   getRegisterStatus,
   getOverview,
+  getClassAttendance,
   getRankings,
 } from "../controllers/attendanceController.js";
 import { requireClassTeacher } from "../controllers/rosterController.js";
@@ -68,6 +69,7 @@ const officeOnly = [authorize("admin", "moderator"), checkPermission("attendance
 router.post("/", staffRoles, canRecord, recordAttendance);
 router.get("/", staffRoles, canViewDay, getAttendanceForDay);
 router.get("/status", staffRoles, canViewDay, getRegisterStatus);
+router.get("/class", staffRoles, canViewDay, getClassAttendance);
 router.get("/overview", ...officeOnly, getOverview);
 router.get("/rankings", ...officeOnly, getRankings);
 router.get("/student/:studentId/summary", canViewStudent, getStudentAttendanceSummary);
