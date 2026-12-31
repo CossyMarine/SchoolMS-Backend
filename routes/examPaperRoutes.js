@@ -6,6 +6,7 @@ import { logAction } from "../models/AuditLog.js";
 import { calculate } from "../utils/assessment.js";
 import { freezePolicies } from "../utils/policies.js";
 import { gradeOf } from "../utils/results.js";
+import { loadGradings } from "../utils/grading.js";
 
 const same = (a, b) => String(a) === String(b);
 const fail = (res, message, code = 400) => res.status(code).json({ message });
@@ -59,16 +60,24 @@ export const linkPapers = run(async (req, res) => {
   res.json({ exam });
 });
 
-/** Takes over marks entry for linked exams; other exams carry on to enterResults. */
-export const paperResults = run(async (req, res, next) => {
+/** The only marks entry path, for exams with or without papers */
+export const paperResults = run(async (req, res) => {
   const exam = await Exam.findById(req.params.examId);
-  if (!exam || !exam.components.some((c) => c.usesPapers)) return next();
+  if (!exam) return fail(res, "Exam not found", 404);
   if (exam.status === "approved") return fail(res, "This exam is approved, so results are locked");
 
   const { classId, subjectId, entries } = req.body;
   if (!Array.isArray(entries) || !entries.length) return fail(res, "No marks to save");
+  if (!exam.classes.some((c) => same(c, classId))) return fail(res, "This exam is not set up for that class");
+
+  // older exams carry no policy yet: freeze the active one on first entry
   if (!exam.gradings.some((g) => g.class === String(classId))) {
-    return fail(res, "This exam is not set up for that class");
+    const { gradings, missing } = await loadGradings(exam.academicYear, [classId]);
+    if (missing.length) {
+      return fail(res, `Missing configuration: no active general grading policy for this class in ${exam.academicYear}`, 422);
+    }
+    exam.gradings = [...exam.gradings, ...gradings];
+    await exam.save();
   }
   const setup = exam.paperSetups.find((s) => s.class === String(classId) && s.subject === String(subjectId));
 
