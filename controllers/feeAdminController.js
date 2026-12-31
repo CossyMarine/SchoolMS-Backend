@@ -7,23 +7,29 @@ import School from "../models/School.js";
 import Sponsor from "../models/Sponsor.js";
 import Sponsorship from "../models/Sponsorship.js";
 import { allocateToOpenInvoices } from "../utils/allocatePayment.js";
+import { applyCredit } from "../utils/feeCredit.js";
+import { listPeriods, currentPeriod } from "../utils/feePlanner.js";
 import { generateReceiptNumber } from "../utils/receiptNumber.js";
 import { sendSms } from "../utils/bulkSend.js";
 import { logAction } from "../models/AuditLog.js";
 
 const PARENT_METHODS = ["mpesa", "cash", "bank", "cheque", "other"];
+const MAX = 10_000_000;
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
+const owedOn = (li) => Math.max(0, li.amountExpected - li.amountPaid);
 
 /* =====================================================================
    ROSTER — one row per active student with everything the Fees page needs.
    Fees are scoped to the current academic year (or `academicYear` if given).
+   feesOnly: leaves separate extra charges out and adds
+     arrearsBF, restOfYear, dueNow, parentOwed (all), parentDueNow (due today)
    Sponsor maths:
      sponsorPaid        = sponsor payments allocated to this year's invoices
      pledge             = min(pledge, billed), never below sponsorPaid
      sponsorOutstanding = pledge - sponsorPaid
      parentDue          = billed - pledge - (paid - sponsorPaid)
 ===================================================================== */
-export async function buildRoster({ academicYear, classId } = {}) {
+export async function buildRoster({ academicYear, classId, feesOnly = false } = {}) {
   const school = await School.getConfig();
   const year = academicYear || school.academicYears.find((y) => y.isCurrent)?.year || null;
   const yearFilter = year ? { academicYear: year } : {};
@@ -31,30 +37,51 @@ export async function buildRoster({ academicYear, classId } = {}) {
   const studentFilter = { status: "active" };
   if (classId) studentFilter.class = classId;
 
-  const [students, invoices, sponsorships, lastPays, sponsorPays] = await Promise.all([
+  const [students, invoices, sponsorships, lastPays, sponsorPays, others] = await Promise.all([
     Student.find(studentFilter)
       .select("admissionNumber firstName lastName class stream")
       .populate("class", "name level")
       .sort({ admissionNumber: 1 })
       .lean(),
-    FeeInvoice.find(yearFilter).select("student totalExpected totalPaid").lean(),
+    FeeInvoice.find(yearFilter).select("student academicYear term lineItems").lean(),
     Sponsorship.find({ type: "external", open: true }).populate("sponsor", "name").lean(),
     Payment.aggregate([
       { $match: { status: "completed" } },
       { $group: { _id: "$student", last: { $max: { $ifNull: ["$paymentDate", "$createdAt"] } } } },
     ]),
     Payment.find({ status: "completed", method: "sponsor" }).select("student allocations").lean(),
+    feesOnly && year
+      ? FeeInvoice.find({ academicYear: { $ne: year }, balance: { $gt: 0 } }).select("student academicYear lineItems").lean()
+      : [],
   ]);
+
+  const periods = listPeriods(school);
+  const now = currentPeriod(periods);
+  const ord = new Map(periods.map((p) => [p.key, p.ordinal]));
 
   const invoiceIds = new Set(invoices.map((i) => String(i._id)));
   const invBy = new Map();
   invoices.forEach((i) => {
     const k = String(i.student);
-    const cur = invBy.get(k) || { billed: 0, paid: 0 };
-    cur.billed += i.totalExpected || 0;
-    cur.paid += i.totalPaid || 0;
-    invBy.set(k, cur);
+    const acc = invBy.get(k) || { billed: 0, paid: 0, upcoming: 0 };
+    const later = !!now && ord.get(`${i.academicYear}|${i.term}`) > now.ordinal;
+    for (const li of i.lineItems) {
+      if (feesOnly && li.separate) continue;
+      acc.billed += li.amountExpected;
+      acc.paid += li.amountPaid;
+      if (later) acc.upcoming += owedOn(li);
+    }
+    invBy.set(k, acc);
   });
+
+  const earlierBy = new Map();
+  others
+    .filter((i) => i.academicYear.localeCompare(year, undefined, { numeric: true }) < 0)
+    .forEach((i) => {
+      const k = String(i.student);
+      const owed = sum(i.lineItems.filter((li) => !li.separate), owedOn);
+      earlierBy.set(k, (earlierBy.get(k) || 0) + owed);
+    });
 
   const spPaidBy = new Map();
   sponsorPays.forEach((p) => {
@@ -70,11 +97,14 @@ export async function buildRoster({ academicYear, classId } = {}) {
 
   const rows = students.map((s) => {
     const id = String(s._id);
-    const inv = invBy.get(id) || { billed: 0, paid: 0 };
+    const inv = invBy.get(id) || { billed: 0, paid: 0, upcoming: 0 };
     const sp = spBy.get(id);
     const sponsorPaid = Math.min(spPaidBy.get(id) || 0, inv.paid);
     const pledge = Math.max(sp ? Math.min(sp.pledgeAmount, inv.billed) : 0, sponsorPaid);
     const parentPaid = inv.paid - sponsorPaid;
+    const balance = Math.max(0, inv.billed - inv.paid);
+    const parentDue = Math.max(0, inv.billed - pledge - parentPaid);
+    const arrearsBF = earlierBy.get(id) || 0;
 
     return {
       id,
@@ -86,13 +116,20 @@ export async function buildRoster({ academicYear, classId } = {}) {
       stream: s.stream || "",
       billed: inv.billed,
       paid: inv.paid,
-      balance: Math.max(0, inv.billed - inv.paid),
+      balance,
       lastPaidAt: lastBy.get(id) || null,
       sponsor: sp ? { id: String(sp.sponsor._id), name: sp.sponsor.name } : null,
       pledge,
       sponsorPaid,
       sponsorOutstanding: Math.max(0, pledge - sponsorPaid),
-      parentDue: Math.max(0, inv.billed - pledge - parentPaid),
+      parentDue,
+      ...(feesOnly && {
+        arrearsBF,
+        restOfYear: inv.upcoming,
+        dueNow: Math.max(0, balance + arrearsBF - inv.upcoming),
+        parentOwed: parentDue + arrearsBF,
+        parentDueNow: Math.max(0, parentDue + arrearsBF - inv.upcoming),
+      }),
     };
   });
 
@@ -198,7 +235,7 @@ export const listPayments = async (req, res) => {
 // GET /api/fees/sponsors — each sponsor with their students and totals
 export const listSponsors = async (req, res) => {
   try {
-    const [sponsors, { students }] = await Promise.all([Sponsor.find().sort({ name: 1 }).lean(), buildRoster()]);
+    const [sponsors, { students }] = await Promise.all([Sponsor.find().sort({ name: 1 }).lean(), buildRoster({ feesOnly: true })]);
 
     const out = sponsors.map((s) => {
       const mine = students
@@ -252,14 +289,14 @@ export const recordSponsorPayment = async (req, res) => {
     const sponsorId = req.params.id;
     const { amount, reference, paymentDate } = req.body;
     const total = Math.round(Number(amount));
-    if (!(total > 0)) return res.status(400).json({ message: "Enter an amount" });
+    if (!(total > 0) || total > MAX) return res.status(400).json({ message: "Enter an amount" });
     const when = paymentDate ? new Date(paymentDate) : new Date();
     if (Number.isNaN(when.getTime())) return res.status(400).json({ message: "Invalid payment date" });
 
     const sponsor = await Sponsor.findById(sponsorId);
     if (!sponsor) return res.status(404).json({ message: "Sponsor not found" });
 
-    const { students } = await buildRoster();
+    const { students } = await buildRoster({ feesOnly: true });
     let list = students
       .filter((r) => r.sponsor?.id === sponsorId && r.sponsorOutstanding > 0)
       .sort((a, b) => a.admissionNumber.localeCompare(b.admissionNumber));
@@ -330,16 +367,18 @@ export const recordSponsorPayment = async (req, res) => {
 
 /* =====================================================================
    BULK IMPORT — POST /api/fees/payments/import
-   body: { rows: [{ admissionNumber, amount, date, method, reference, sponsor }] }
+   body: { preview?, rows: [{ admissionNumber, amount, date, method, reference, sponsor }] }
+   preview: checks every row and saves nothing.
    Each row is validated and saved on its own, so one bad row never blocks the rest.
 ===================================================================== */
 export const importPayments = async (req, res) => {
   try {
     const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    const preview = req.body.preview === true;
     if (!rows.length) return res.status(400).json({ message: "The file has no rows" });
     if (rows.length > 2000) return res.status(400).json({ message: "Import at most 2,000 rows at a time" });
 
-    const [{ students }, sponsors] = await Promise.all([buildRoster(), Sponsor.find().lean()]);
+    const [{ students }, sponsors] = await Promise.all([buildRoster({ feesOnly: true }), Sponsor.find().lean()]);
     const byAdm = new Map(students.map((r) => [r.admissionNumber.toLowerCase(), r]));
     const parentApplied = new Map();
     const sponsorApplied = new Map();
@@ -368,12 +407,12 @@ export const importPayments = async (req, res) => {
 
       let err = "";
       if (!row) err = "Unknown admission number";
-      else if (!(amount > 0)) err = "Invalid amount";
-      else if (row.billed <= 0) err = "Student has no invoice";
+      else if (!(amount > 0) || amount > MAX) err = "Invalid amount";
+      else if (row.billed + row.arrearsBF <= 0) err = "Student has no invoice";
       else if (isSponsor && !sponsorDoc) err = "Unknown sponsor";
       else if (isSponsor && row.sponsor?.id !== String(sponsorDoc._id)) err = `Student is not sponsored by ${sponsorDoc.name}`;
       else if (isSponsor && amount > row.sponsorOutstanding - (sponsorApplied.get(row.id) || 0)) err = "Exceeds sponsor balance";
-      else if (!isSponsor && amount > row.parentDue - (parentApplied.get(row.id) || 0)) err = "Exceeds parent balance";
+      else if (!isSponsor && amount > row.parentOwed - (parentApplied.get(row.id) || 0)) err = "Exceeds parent balance";
       else if (ref && !isSponsor) {
         const key = `${row.id}|${ref}`;
         if (seenRefs.has(key) || (await Payment.exists({ student: row.id, reference: ref, status: "completed" }))) err = "Duplicate reference";
@@ -384,9 +423,18 @@ export const importPayments = async (req, res) => {
         continue;
       }
 
+      const applied = isSponsor ? sponsorApplied : parentApplied;
+      if (preview) {
+        applied.set(row.id, (applied.get(row.id) || 0) + amount);
+        imported++;
+        total += amount;
+        continue;
+      }
+
       const session = await mongoose.startSession();
       try {
         await session.withTransaction(async () => {
+          await applyCredit({ studentId: row.id, actor: req.user, session });
           const { allocations } = await allocateToOpenInvoices({ studentId: row.id, amount, session });
           const receiptNumber = await generateReceiptNumber();
           await Payment.create(
@@ -406,7 +454,7 @@ export const importPayments = async (req, res) => {
             { session }
           );
         });
-        (isSponsor ? sponsorApplied : parentApplied).set(row.id, ((isSponsor ? sponsorApplied : parentApplied).get(row.id) || 0) + amount);
+        applied.set(row.id, (applied.get(row.id) || 0) + amount);
         imported++;
         total += amount;
       } catch (e) {
@@ -416,8 +464,10 @@ export const importPayments = async (req, res) => {
       }
     }
 
-    await logAction({ actor: req.user, action: "FEE_PAYMENTS_IMPORTED", targetType: "Payment", details: { imported, skipped: errors.length, total }, req });
-    res.json({ imported, total, errors });
+    if (!preview) {
+      await logAction({ actor: req.user, action: "FEE_PAYMENTS_IMPORTED", targetType: "Payment", details: { imported, skipped: errors.length, total }, req });
+    }
+    res.json({ preview, imported, total, errors });
   } catch (err) {
     res.status(500).json({ message: "Import failed", error: err.message });
   }
@@ -426,7 +476,8 @@ export const importPayments = async (req, res) => {
 /* =====================================================================
    REMINDERS — POST /api/fees/reminders  { template, studentIds? }
    Placeholders: {name} {id} {class} {balance} {paid} {school}
-   {balance} is what the PARENT owes (after any sponsor cover). SMS only.
+   {balance} is what the PARENT owes today (after sponsor cover), including
+   earlier years. Upcoming terms and separate extras are left out. SMS only.
 ===================================================================== */
 export const sendFeeReminders = async (req, res) => {
   try {
@@ -434,9 +485,9 @@ export const sendFeeReminders = async (req, res) => {
     if (!template?.trim()) return res.status(400).json({ message: "A message template is required" });
     if (template.length > 480) return res.status(400).json({ message: "Message is too long (480 characters max)" });
 
-    const [{ students }, school] = await Promise.all([buildRoster(), School.getConfig()]);
+    const [{ students }, school] = await Promise.all([buildRoster({ feesOnly: true }), School.getConfig()]);
     const wanted = Array.isArray(studentIds) && studentIds.length ? new Set(studentIds.map(String)) : null;
-    const due = students.filter((r) => r.parentDue > 0 && (!wanted || wanted.has(r.id)));
+    const due = students.filter((r) => r.parentDueNow > 0 && (!wanted || wanted.has(r.id)));
     if (!due.length) return res.status(400).json({ message: "No parents with an outstanding balance" });
 
     const docs = await Student.find({ _id: { $in: due.map((r) => r.id) } }).select("guardians").lean();
@@ -452,7 +503,7 @@ export const sendFeeReminders = async (req, res) => {
         .replace(/\{name\}/g, r.name)
         .replace(/\{id\}/g, r.admissionNumber)
         .replace(/\{class\}/g, r.className)
-        .replace(/\{balance\}/g, `KES ${r.parentDue.toLocaleString()}`)
+        .replace(/\{balance\}/g, `KES ${r.parentDueNow.toLocaleString()}`)
         .replace(/\{paid\}/g, `KES ${r.paid.toLocaleString()}`)
         .replace(/\{school\}/g, school.name);
 
