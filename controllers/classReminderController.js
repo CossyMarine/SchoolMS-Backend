@@ -25,7 +25,7 @@ export const sendClassReminders = async (req, res) => {
     const wanted = Array.isArray(studentIds) ? new Set(studentIds.map(String)) : null;
 
     const [{ students }, school, recent] = await Promise.all([
-      buildRoster({ classId: own.class }),
+      buildRoster({ classId: own.class, feesOnly: true }),
       School.getConfig(),
       AuditLog.find({
         action: ACTION,
@@ -35,9 +35,9 @@ export const sendClassReminders = async (req, res) => {
     ]);
     const reminded = new Set(recent.map(String));
 
-    const owing = students.filter((r) => r.parentDue > 0 && byId.has(r.id) && (!wanted || wanted.has(r.id)));
+    const owing = students.filter((r) => r.parentDueNow > 0 && byId.has(r.id) && (!wanted || wanted.has(r.id)));
     const due = owing.filter((r) => !reminded.has(r.id));
-    if (!owing.length) return res.status(400).json({ message: "No parents with an outstanding balance" });
+    if (!owing.length) return res.status(400).json({ message: "No parents with fees due now" });
     if (!due.length) return res.status(429).json({ message: "Already reminded in the last 24 hours" });
 
     const tally = { attempted: 0, sent: 0, failed: 0, noPhone: 0, inApp: 0, skipped: owing.length - due.length };
@@ -47,7 +47,7 @@ export const sendClassReminders = async (req, res) => {
         const guardians = byId.get(r.id).guardians || [];
         const g = guardians.find((x) => x.isPrimaryContact) || guardians[0];
         const phone = g?.phone || guardians.find((x) => x.phone)?.phone;
-        const body = `${school.name}: ${r.name} (${r.admissionNumber}) has a fee balance of KES ${r.parentDue.toLocaleString()}. Kindly clear it.`;
+        const body = `${school.name}: ${r.name} (${r.admissionNumber}) has school fees of KES ${r.parentDueNow.toLocaleString("en-KE")} due. Kindly clear it.`;
         let delivered = false;
 
         if (g?.user) {
