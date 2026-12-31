@@ -6,32 +6,27 @@ import Attendance from "../models/Attendance.js";
 import Exam from "../models/Exam.js";
 import Result from "../models/Result.js";
 import { gradeOf, idOf } from "../utils/results.js";
+import { feeContext, dueSummary } from "../utils/feeDue.js";
 
 const ATT_WINDOW_DAYS = 90;
 const r1 = (n) => Math.round(n * 10) / 10;
 const total = (rows, key) => rows.reduce((a, r) => a + (r[key] || 0), 0);
-const isEarlierYear = (a, b) => a.localeCompare(b, undefined, { numeric: true }) < 0;
 
-// Current-year figures, plus anything still unpaid from earlier years.
-// Same arrears rule as the whole-year fee balance report.
-const summariseFees = (invoices, year) => {
-  const current = year ? invoices.filter((i) => i.academicYear === year) : invoices;
-  const earlier = year ? invoices.filter((i) => isEarlierYear(i.academicYear, year)) : [];
-
-  const billed = total(current, "totalExpected");
-  const paid = total(current, "totalPaid");
-  const arrears = earlier.reduce((a, i) => a + Math.max(0, i.balance || 0), 0);
-
-  return {
-    academicYear: year,
-    billed,
-    paid,
-    balance: Math.max(0, billed - paid), // this year only
-    arrears, // earlier years
-    totalDue: Math.max(0, billed - paid + arrears), // a credit this year offsets arrears
-    hasInvoice: current.length > 0,
-    invoices,
-  };
+// term rows show school fees only
+const summariseFees = (invoices, ctx) => {
+  const rows = invoices.flatMap((i) => {
+    const lines = i.lineItems.filter((li) => !li.separate);
+    if (!lines.length) return [];
+    const totalExpected = total(lines, "amountExpected");
+    const totalPaid = total(lines, "amountPaid");
+    const balance = Math.max(0, totalExpected - totalPaid);
+    return [{
+      _id: i._id, academicYear: i.academicYear, term: i.term,
+      totalExpected, totalPaid, balance,
+      status: balance ? "open" : "cleared", upcoming: ctx.isUpcoming(i),
+    }];
+  });
+  return { ...dueSummary(invoices, ctx), invoices: rows };
 };
 
 // GET /api/students/:id/profile — everything the admin "view student" modal shows
@@ -48,14 +43,11 @@ export const getStudentProfile = async (req, res) => {
     if (!student) return res.status(404).json({ message: "Student not found" });
 
     const school = await School.getConfig();
-    const year = school.academicYears.find((y) => y.isCurrent)?.year || null;
     const since = new Date(Date.now() - ATT_WINDOW_DAYS * 864e5);
 
-    const [invoices, attRows, approvedExams] = await Promise.all([
-      FeeInvoice.find({ student: student._id })
-        .sort({ academicYear: -1, term: 1 })
-        .select("academicYear term totalExpected totalPaid balance status")
-        .lean(),
+    const [ctx, invoices, attRows, approvedExams] = await Promise.all([
+      feeContext(),
+      FeeInvoice.find({ student: student._id }).sort({ academicYear: -1, term: 1 }).lean(),
       Attendance.aggregate([
         { $match: { "records.student": student._id, date: { $gte: since } } },
         { $unwind: "$records" },
@@ -113,7 +105,7 @@ export const getStudentProfile = async (req, res) => {
 
     res.json({
       student,
-      fees: summariseFees(invoices, year),
+      fees: summariseFees(invoices, ctx),
       attendance: {
         windowDays: ATT_WINDOW_DAYS,
         days: att?.days || 0,
