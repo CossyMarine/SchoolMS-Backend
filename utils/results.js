@@ -2,20 +2,13 @@ import Result from "../models/Result.js";
 import Student from "../models/Student.js";
 import StudentSubject from "../models/StudentSubject.js";
 import ResultRule, { ruleFor } from "../models/ResultRule.js";
-import { gradeFor } from "./assessment.js";
-import { computeGrade } from "./grading.js";
+import { gradeWith } from "./grading.js";
 
 export const idOf = (v) => String(v?._id ?? v);
 export const round2 = (n) => Math.round(n * 100) / 100;
 
-export function gradeOf(exam, classId, value, system, subjectId) {
-  if (value === null) return { grade: null };
-  const mine = exam.gradings?.filter((g) => g.class === idOf(classId)) || [];
-  const policy =
-    (subjectId && mine.find((g) => g.subject === idOf(subjectId))) ||
-    mine.find((g) => !g.subject);
-  if (!policy) return { grade: computeGrade(value, system) };
-  return gradeFor(value, policy.bands) || { grade: null };
+export function gradeOf(exam, classId, value, _system, subjectId) {
+  return gradeWith(exam.gradings, { classId, subjectId, value });
 }
 
 /** Why an incomplete result needs no more marks: "absent", "exempt" or null */
