@@ -2,7 +2,7 @@
 // Turns a filter object into a concrete list of { userId, phone, email, fullName } recipients.
 import Student from "../models/Student.js";
 import User from "../models/User.js";
-import FeeInvoice from "../models/FeeInvoice.js";
+import { buildRoster } from "../controllers/feeAdminController.js";
 
 async function resolveRaw(filter) {
   const { audience, classId, stream, feeBalanceMin, feeBalanceMax, userIds } = filter;
@@ -11,12 +11,10 @@ async function resolveRaw(filter) {
     const users = await User.find({ _id: { $in: userIds } });
     return users.map(toRecipient);
   }
-
   if (audience === "teachers") {
     const users = await User.find({ role: "teacher", isActive: true });
     return users.map(toRecipient);
   }
-
   if (audience === "all") {
     const users = await User.find({ isActive: true });
     return users.map(toRecipient);
@@ -30,21 +28,19 @@ async function resolveRaw(filter) {
   let students = await Student.find(studentFilter).populate("guardians.user", "fullName phone email isActive");
 
   if (audience === "fee-balance") {
-    const invoices = await FeeInvoice.find({ status: "open" });
-    const balanceByStudent = new Map();
-    for (const inv of invoices) {
-      balanceByStudent.set(String(inv.student), (balanceByStudent.get(String(inv.student)) || 0) + inv.balance);
-    }
+    // what the parent owes today: no upcoming terms, separate extras or sponsor share
+    const roster = await buildRoster({ classId, feesOnly: true });
+    const dueBy = new Map(roster.students.map((r) => [r.id, r.parentDueNow]));
     students = students.filter((s) => {
-      const bal = balanceByStudent.get(String(s._id)) || 0;
+      const bal = dueBy.get(String(s._id)) || 0;
+      if (bal <= 0) return false;
       if (feeBalanceMin !== undefined && bal < feeBalanceMin) return false;
       if (feeBalanceMax !== undefined && bal > feeBalanceMax) return false;
       return true;
     });
   }
 
-  // "students" audience = notify the student's own login if present, else fall through to parent
-  // "class"/"fee-balance" default to parents, since that's who pays fees / needs notices
+  // "students" = the student's own login if present, else the parent
   const recipients = [];
   for (const s of students) {
     if (audience === "students" && s.user) {
@@ -54,12 +50,7 @@ async function resolveRaw(filter) {
     }
     for (const g of s.guardians) {
       if (g.isPrimaryContact || s.guardians.length === 1) {
-        recipients.push({
-          userId: g.user?._id,
-          phone: g.phone,
-          email: g.email,
-          fullName: g.name,
-        });
+        recipients.push({ userId: g.user?._id, phone: g.phone, email: g.email, fullName: g.name });
       }
     }
   }
