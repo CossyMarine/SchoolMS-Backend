@@ -14,7 +14,6 @@ import Attendance from "../models/Attendance.js";
 import Exam from "../models/Exam.js";
 import Result from "../models/Result.js";
 import AuditLog from "../models/AuditLog.js";
-import { computeGrade } from "../utils/grading.js";
 import { feeContext } from "../utils/feeDue.js";
 
 const DAY = 864e5;
@@ -224,12 +223,21 @@ export const getAdminOverview = async (req, res) => {
       markedStudents: scopedMeans.length,
     };
 
-    /* ---------- grade distribution ---------- */
-    const grades = { A: 0, B: 0, C: 0, D: 0, E: 0 };
-    scopedMeans.forEach((r) => {
-      const letter = computeGrade(r.mean, "percentage"); // fixed A–E so the chart is stable even if the school grades with CBC
-      grades[letter] += 1;
-    });
+    /* ---------- grade distribution (configured subject grades) ---------- */
+    const gradeRows = examIds.length
+      ? await Result.aggregate([
+          {
+            $match: {
+              exam: { $in: examIds },
+              student: { $in: scoped.map((r) => new mongoose.Types.ObjectId(r.id)) },
+              grade: { $ne: null },
+            },
+          },
+          { $group: { _id: "$grade", count: { $sum: 1 } } },
+          { $sort: { _id: 1 } },
+        ])
+      : [];
+    const grades = Object.fromEntries(gradeRows.map((g) => [g._id, g.count]));
 
     /* ---------- fee status ---------- */
     const invoiced = scoped.filter((r) => r.hasInvoice && r.billed > 0);
@@ -268,7 +276,7 @@ export const getAdminOverview = async (req, res) => {
       .slice()
       .sort((a, b) => b.mean - a.mean)
       .slice(0, 5)
-      .map((r) => pick(r, { mean: r.mean, grade: computeGrade(r.mean, "percentage") }));
+      .map((r) => pick(r, { mean: r.mean }));
 
     const attendanceWatch = scoped
       .filter((r) => r.attDays >= MIN_ATT_DAYS)
