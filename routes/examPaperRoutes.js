@@ -3,12 +3,14 @@ import Result from "../models/Result.js";
 import Class from "../models/Class.js";
 import AssessmentConfig from "../models/AssessmentConfig.js";
 import { logAction } from "../models/AuditLog.js";
-import { calculate } from "../utils/assessment.js";
+import { activePapers, calculate, paperRows, excuseFor } from "../utils/assessment.js";
 import { freezePolicies } from "../utils/policies.js";
 import { gradeOf } from "../utils/results.js";
 import { loadGradings } from "../utils/grading.js";
 
+const HELD = ["absent", "exempt", "incomplete", "retake"];
 const same = (a, b) => String(a) === String(b);
+const blank = (v) => v === undefined || v === null || v === "";
 const fail = (res, message, code = 400) => res.status(code).json({ message });
 const run = (handler) => async (req, res, next) => {
   try {
@@ -45,8 +47,8 @@ export const linkPapers = run(async (req, res) => {
       setups.push({
         class: String(cls._id), className: cls.name,
         subject: String(c.subject._id), subjectName: c.subject.name,
-        name: c.name, version: c.version, method: c.method, bestOf: c.bestOf,
-        papers: c.papers.map((p) => ({ ...p, _id: String(p._id) })),
+        name: c.name, version: c.version, method: c.method, bestOf: c.bestOf, outOf: c.outOf,
+        papers: activePapers(c.papers).map((p) => ({ ...p, _id: String(p._id) })),
       });
     }
   }
@@ -70,7 +72,6 @@ export const paperResults = run(async (req, res) => {
   if (!Array.isArray(entries) || !entries.length) return fail(res, "No marks to save");
   if (!exam.classes.some((c) => same(c, classId))) return fail(res, "This exam is not set up for that class");
 
-  // older exams carry no policy yet: freeze the active one on first entry
   if (!exam.gradings.some((g) => g.class === String(classId))) {
     const { gradings, missing } = await loadGradings(exam.academicYear, [classId]);
     if (missing.length) {
@@ -88,31 +89,51 @@ export const paperResults = run(async (req, res) => {
       new Result({ exam: exam._id, student: entry.studentId, subject: subjectId, class: classId });
 
     const scores = [];
-    let complete = true;
+    const states = [];
+    const blockers = [];
+    const flags = new Set();
+    let retaken = false;
+
     for (const comp of exam.components) {
-      let value = entry.scores?.find((s) => same(s.componentId, comp._id))?.score;
+      const sent = entry.scores?.find((s) => same(s.componentId, comp._id));
+      const before = doc.componentStates?.find((s) => same(s.componentId, comp._id));
+      let value = sent?.score;
       let max = comp.maxScore;
+      let state = HELD.includes(sent?.state) ? sent.state : blank(value) ? "missing" : "entered";
+      let held = [state];
 
       if (comp.usesPapers && setup) {
-        // keep saved paper marks if the screen sent none
-        const sent = entry.paperScores || doc.paperScores;
-        const rows = setup.papers.map((p) => {
-          const m = sent.find((x) => same(x.paperId, p._id));
-          const blank = m?.score === undefined || m?.score === null || m?.score === "";
-          const state = ["absent", "exempt"].includes(m?.state) ? m.state : blank ? "missing" : "entered";
-          return { paperId: p._id, name: p.name, type: p.type, maxScore: p.maxScore, state, score: state === "entered" ? Number(m.score) : undefined };
-        });
+        const previous = doc.paperScores || [];
+        const rows = paperRows(setup.papers, entry.paperScores || previous, previous);
         doc.paperScores = rows;
+        rows.forEach((r) => {
+          if (HELD.includes(r.state)) flags.add(r.state);
+          if (r.retaken) retaken = true;
+        });
         const papers = setup.papers.filter((p, i) => rows[i].state !== "exempt");
         const marks = Object.fromEntries(rows.map((r) => [r.paperId, r.score]));
         const out = calculate({ ...setup, papers }, marks);
         if (out.error) return fail(res, out.error);
-        value = out.complete ? out.percentage : undefined;
+
+        const waiting = rows.some((r) => ["retake", "incomplete"].includes(r.state));
         max = 100;
+        value = out.complete && !waiting ? out.percentage : undefined;
+        if (rows.every((r) => r.state === "exempt")) state = "exempt";
+        else if (value !== undefined) state = "entered";
+        else {
+          held = rows
+            .filter((r, i) => r.state !== "entered" && (setup.papers[i].required !== false || ["retake", "incomplete"].includes(r.state)))
+            .map((r) => r.state);
+          if (!held.length) held = ["missing"];
+          state = held.find((s) => s !== "exempt") || "exempt";
+        }
       }
 
-      if (value === undefined || value === null || value === "") {
-        complete = false;
+      if (before?.state === "retake" || sent?.retaken) retaken = true;
+      if (state !== "entered") {
+        states.push({ componentId: comp._id, name: comp.name, state });
+        if (HELD.includes(state)) flags.add(state);
+        if (state !== "exempt") blockers.push(...held);
         continue;
       }
       const score = Number(value);
@@ -120,21 +141,29 @@ export const paperResults = run(async (req, res) => {
       scores.push({ componentId: comp._id, componentName: comp.name, score, maxScore: max });
     }
 
-    doc.scores = scores;
-    doc.enteredBy = req.user._id;
-    doc.teacherComment = entry.comment;
-    doc.status = complete ? "complete" : "incomplete";
+    const complete = !blockers.length && scores.length > 0;
+    doc.set({
+      scores,
+      componentStates: states,
+      flags: [...flags],
+      retaken,
+      enteredBy: req.user._id,
+      teacherComment: entry.comment,
+      status: complete ? "complete" : "incomplete",
+      excuse: complete ? "" : blockers.length ? excuseFor(blockers) : "exempt",
+      outOf: setup?.outOf || 100,
+    });
     if (complete) {
       doc.recalculate(exam.components);
-      doc.grade = gradeOf(exam, classId, doc.totalPercentage, null, subjectId).grade;
+      doc.marks = Math.round(doc.totalPercentage * doc.outOf) / 100;
+      const band = gradeOf(exam, classId, doc.totalPercentage, null, subjectId);
+      doc.set({ grade: band.grade, descriptor: band.descriptor, description: band.description, points: band.points });
     } else {
-      doc.totalPercentage = null;
-      doc.grade = "Incomplete";
+      doc.set({ totalPercentage: null, marks: null, grade: "Incomplete", descriptor: undefined, description: undefined, points: undefined });
     }
     docs.push(doc);
   }
 
-  // saved only after every entry has passed validation
   for (const doc of docs) await doc.save();
   await logAction({ actor: req.user, action: "RESULTS_ENTERED", targetType: "Exam", targetId: exam._id, details: { classId, subjectId, count: docs.length }, req });
   res.json({ message: `${docs.length} results saved`, results: docs });
