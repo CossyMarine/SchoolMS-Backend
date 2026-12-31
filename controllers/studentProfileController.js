@@ -105,6 +105,8 @@ export const getStudentProfile = async (req, res) => {
           academicYear: e.academicYear,
           mean: typeof mean === "number" ? r1(mean) : null,
           grade: published?.grade ?? null,
+          position: published?.classRank ?? null,
+          outOf: published?.classSize ?? null,
           subjects: row.subjects,
         };
       })
