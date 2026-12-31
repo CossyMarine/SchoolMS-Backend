@@ -48,6 +48,7 @@ const feeSchema = new Schema(
       sponsorship: [String],
     },
     optional: { type: Boolean, default: false }, // extras only: charged only to students who opted in
+    addToFees: { type: Boolean, default: false }, // extras only: false = own balance, never fee arrears
     isDefault: { type: Boolean, default: true }, // true = keeps billing every year, survives rollover
     academicYear: String, // set only when isDefault is false
 
