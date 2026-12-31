@@ -13,43 +13,92 @@ import { logAction } from "../models/AuditLog.js";
 const PARENT_METHODS = ["mpesa", "cash", "bank", "cheque", "other"];
 const MAX = 10_000_000;
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+const owedOn = (li) => Math.max(0, li.amountExpected - li.amountPaid);
+
+async function loadPeriods() {
+  const periods = listPeriods(await School.getConfig());
+  const cur = currentPeriod(periods);
+  const ord = new Map(periods.map((p) => [p.key, p.ordinal]));
+  const isUpcoming = (i) => !!cur && ord.get(`${i.academicYear}|${i.term}`) > cur.ordinal;
+  const upcoming = cur
+    ? periods.filter((p) => p.ordinal > cur.ordinal).map((p) => ({ academicYear: p.year, term: p.term }))
+    : [];
+  return { periods, cur, isUpcoming, upcoming };
+}
 
 // GET /api/fees/student/:studentId
+// School fees and separate extra charges are totalled apart.
 export const getStudentStatement = async (req, res) => {
   try {
     const { studentId } = req.params;
-    const [invoices, payments, school, credit] = await Promise.all([
-      FeeInvoice.find({ student: studentId }).sort({ academicYear: 1, term: 1 }).lean(),
+    const [invoices, payments, { periods, cur, isUpcoming }, credit] = await Promise.all([
+      FeeInvoice.find({ student: studentId }).select("-lineItems.opening.by").sort({ academicYear: 1, term: 1 }).lean(),
       Payment.find({ student: studentId, status: "completed" })
         .select("-requestId -recordedBy -creditLog.by -creditLog.byName")
         .sort({ createdAt: -1 }).lean(),
-      School.getConfig(),
+      loadPeriods(),
       creditOf(studentId),
     ]);
 
-    const periods = listPeriods(school);
-    const cur = currentPeriod(periods);
-    const ord = new Map(periods.map((p) => [p.key, p.ordinal]));
-    const isUpcoming = (i) => cur && ord.get(`${i.academicYear}|${i.term}`) > cur.ordinal;
+    const summary = {
+      academicYear: cur?.year || null,
+      yearBilled: 0, yearPaid: 0, yearBalance: 0,
+      arrearsBF: 0, // unpaid fees from earlier years
+      dueNow: 0, upcoming: 0, extrasDue: 0, credit,
+    };
+    const byTerm = new Map();
+    const extras = [];
+    const opening = [];
 
-    const summary = { academicYear: cur?.year || null, yearBilled: 0, yearPaid: 0, dueNow: 0, upcoming: 0, credit };
     for (const i of invoices) {
-      if (i.academicYear === cur?.year) {
-        summary.yearBilled += i.totalExpected;
-        summary.yearPaid += i.totalPaid;
+      const thisYear = i.academicYear === cur?.year;
+      const later = isUpcoming(i);
+      for (const li of i.lineItems) {
+        const balance = owedOn(li);
+        if (li.opening) opening.push({ academicYear: i.academicYear, term: i.term, item: li.name, ...li.opening });
+        if (li.separate) {
+          summary.extrasDue += balance;
+          extras.push({
+            feeId: li.feeTypeId, name: li.name, academicYear: i.academicYear, term: i.term,
+            billed: li.amountExpected, paid: li.amountPaid, balance, upcoming: later,
+          });
+          continue;
+        }
+        summary[later ? "upcoming" : "dueNow"] += balance;
+        if (thisYear) {
+          summary.yearBilled += li.amountExpected;
+          summary.yearPaid += li.amountPaid;
+          summary.yearBalance += balance;
+          const t = byTerm.get(i.term) || { term: i.term, billed: 0, paid: 0, balance: 0, upcoming: later };
+          t.billed += li.amountExpected;
+          t.paid += li.amountPaid;
+          t.balance += balance;
+          byTerm.set(i.term, t);
+        } else if (cur && i.academicYear.localeCompare(cur.year, undefined, { numeric: true }) < 0) {
+          summary.arrearsBF += balance;
+        }
       }
-      summary[isUpcoming(i) ? "upcoming" : "dueNow"] += Math.max(0, i.balance);
     }
 
-    res.json({ invoices, payments, summary });
+    const terms = periods
+      .filter((p) => p.year === cur?.year && byTerm.has(p.term))
+      .map((p) => {
+        const t = byTerm.get(p.term);
+        const status = t.balance === 0 ? "Paid" : t.paid > 0 ? "Part-paid" : t.upcoming ? "Upcoming" : "Due";
+        return { ...t, status };
+      });
+
+    res.json({ invoices, payments, summary, terms, extras, opening });
   } catch (err) {
     res.status(500).json({ message: "Failed to load statement", error: err.message });
   }
 };
 
-// POST /api/fees/payments  { studentId, amount, method, reference?, paymentDate?, requestId? }
+// POST /api/fees/payments  { studentId, amount, method, feeId?, reference?, paymentDate?, requestId? }
+// feeId = pay that separate extra charge. Without it the money goes to school fees.
 export const recordPayment = async (req, res) => {
   const { studentId, method } = req.body;
+  const feeId = req.body.feeId || undefined;
   const value = Number(req.body.amount);
   const ref = String(req.body.reference || "").trim().slice(0, 60) || undefined;
   const requestId = String(req.body.requestId || "").trim().slice(0, 64) || undefined;
@@ -68,6 +117,7 @@ export const recordPayment = async (req, res) => {
   let session;
   try {
     if (!mongoose.isValidObjectId(studentId)) throw fail("Choose a student");
+    if (feeId && !mongoose.isValidObjectId(feeId)) throw fail("Invalid charge");
     if (!Number.isInteger(value) || value <= 0 || value > MAX) throw fail("Enter a whole amount above 0");
     if (!PARENT_METHODS.includes(method)) throw fail("Invalid payment method");
     const when = req.body.paymentDate ? new Date(req.body.paymentDate) : new Date();
@@ -85,7 +135,18 @@ export const recordPayment = async (req, res) => {
         throw fail("A payment with this reference already exists for this student", 409);
       }
       oldCreditUsed = await applyCredit({ studentId, actor: req.user, session });
-      const alloc = await allocateToOpenInvoices({ studentId, amount: value, session });
+
+      if (feeId) {
+        const invs = await FeeInvoice.find({ student: studentId, "lineItems.feeTypeId": feeId }).session(session);
+        const owed = invs
+          .flatMap((i) => i.lineItems)
+          .filter((li) => li.separate && String(li.feeTypeId) === String(feeId))
+          .reduce((t, li) => t + owedOn(li), 0);
+        if (!owed) throw fail("Nothing is owed on this charge");
+        if (value > owed) throw fail(`Only KES ${owed.toLocaleString("en-KE")} is owed on this charge`);
+      }
+
+      const alloc = await allocateToOpenInvoices({ studentId, amount: value, feeId, session });
       remaining = alloc.remaining;
 
       const receiptNumber = await generateReceiptNumber();
@@ -97,7 +158,7 @@ export const recordPayment = async (req, res) => {
     });
 
     const base = { actor: req.user, targetType: "Payment", targetId: payment._id, req };
-    const details = { student: studentId, receiptNumber: payment.receiptNumber, amount: value, method };
+    const details = { student: studentId, receiptNumber: payment.receiptNumber, amount: value, method, ...(feeId && { feeId }) };
     await logAction({ ...base, action: "FEE_PAYMENT_RECORDED", details: { ...details, carriedForward: remaining } });
     if (remaining > 0) await logAction({ ...base, action: "FEE_CREDIT_ADDED", details: { ...details, credit: remaining } });
     if (oldCreditUsed > 0) await logAction({ ...base, action: "FEE_CREDIT_APPLIED", details: { student: studentId, amount: oldCreditUsed } });
@@ -209,24 +270,47 @@ export const applyCreditNow = async (req, res) => {
 };
 
 // GET /api/fees/summary-by-class?academicYear=&term=
+// arrears = school fees already due. Separate extras and upcoming terms are not arrears.
 export const getFeeSummaryByClass = async (req, res) => {
-  const { academicYear, term } = req.query;
-  const match = {};
-  if (academicYear) match.academicYear = academicYear;
-  if (term) match.term = term;
+  try {
+    const { academicYear, term } = req.query;
+    const match = {};
+    if (academicYear) match.academicYear = academicYear;
+    if (term) match.term = term;
 
-  const summary = await FeeInvoice.aggregate([
-    { $match: match },
-    { $lookup: { from: "students", localField: "student", foreignField: "_id", as: "studentDoc" } },
-    { $unwind: "$studentDoc" },
-    { $group: { _id: "$studentDoc.class", collected: { $sum: "$totalPaid" }, arrears: { $sum: "$balance" } } },
-    { $lookup: { from: "classes", localField: "_id", foreignField: "_id", as: "classDoc" } },
-    { $unwind: "$classDoc" },
-    { $project: { _id: 0, name: "$classDoc.name", order: "$classDoc.order", collected: 1, arrears: 1 } },
-    { $sort: { order: 1 } },
-  ]);
+    const { upcoming } = await loadPeriods();
+    const notDue = upcoming.length
+      ? { $or: upcoming.map((u) => ({ $and: [{ $eq: ["$academicYear", u.academicYear] }, { $eq: ["$term", u.term] }] })) }
+      : false;
+    const isExtra = { $eq: ["$lineItems.separate", true] };
 
-  res.json({ summary });
+    const summary = await FeeInvoice.aggregate([
+      { $match: match },
+      { $unwind: "$lineItems" },
+      { $lookup: { from: "students", localField: "student", foreignField: "_id", as: "studentDoc" } },
+      { $unwind: "$studentDoc" },
+      {
+        $group: {
+          _id: "$studentDoc.class",
+          collected: { $sum: { $cond: [isExtra, 0, "$lineItems.amountPaid"] } },
+          extrasCollected: { $sum: { $cond: [isExtra, "$lineItems.amountPaid", 0] } },
+          arrears: {
+            $sum: {
+              $cond: [{ $or: [isExtra, notDue] }, 0, { $subtract: ["$lineItems.amountExpected", "$lineItems.amountPaid"] }],
+            },
+          },
+        },
+      },
+      { $lookup: { from: "classes", localField: "_id", foreignField: "_id", as: "classDoc" } },
+      { $unwind: "$classDoc" },
+      { $project: { _id: 0, name: "$classDoc.name", order: "$classDoc.order", collected: 1, extrasCollected: 1, arrears: 1 } },
+      { $sort: { order: 1 } },
+    ]);
+
+    res.json({ summary });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to load summary", error: err.message });
+  }
 };
 
 // GET /api/fees/arrears?classId=&academicYear=&term=
@@ -236,13 +320,25 @@ export const getArrears = async (req, res) => {
     const match = { balance: { $gt: 0 } };
     if (academicYear) match.academicYear = academicYear;
     if (term) match.term = term;
+    const { upcoming } = await loadPeriods();
+    if (upcoming.length) match.$nor = upcoming;
 
     const studentMatch = { "s.status": "active" };
     if (classId) studentMatch["s.class"] = new mongoose.Types.ObjectId(classId);
 
     const arrears = await FeeInvoice.aggregate([
       { $match: match },
-      { $group: { _id: "$student", balance: { $sum: "$balance" }, billed: { $sum: "$totalExpected" }, paid: { $sum: "$totalPaid" } } },
+      { $unwind: "$lineItems" },
+      { $match: { "lineItems.separate": { $ne: true } } },
+      {
+        $group: {
+          _id: "$student",
+          billed: { $sum: "$lineItems.amountExpected" },
+          paid: { $sum: "$lineItems.amountPaid" },
+          balance: { $sum: { $subtract: ["$lineItems.amountExpected", "$lineItems.amountPaid"] } },
+        },
+      },
+      { $match: { balance: { $gt: 0 } } },
       { $lookup: { from: "students", localField: "_id", foreignField: "_id", as: "s" } },
       { $unwind: "$s" },
       { $match: studentMatch },
