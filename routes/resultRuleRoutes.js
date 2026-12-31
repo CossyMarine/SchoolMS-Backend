@@ -53,13 +53,13 @@ router.put("/", run(async (req, res) => {
 router.post("/preview", run(async (req, res) => {
   const { academicYear, classId, rule = {}, students = [] } = req.body;
   const { gradings, missing } = await loadGradings(academicYear, [classId]);
-  if (missing.length) return res.status(422).json({ message: "Missing configuration: no general grading policy for this class" });
+  if (missing.length) return res.status(422).json({ message: "Missing configuration: no grading policy for this class" });
 
   const [full] = await attachOverallPolicies([rule], academicYear);
   const method = full.overall?.method || "mean";
   const bands =
     full.overall?.bands ||
-    (!full.overall?.policy && ["mean", "competency"].includes(method) ? resolvePolicy(gradings, classId).bands : null);
+    (!full.overall?.policy && ["mean", "competency"].includes(method) ? resolvePolicy(gradings, classId)?.bands : null);
   const excluded = new Set((full.excluded || []).map(String));
 
   const rows = students.map((s) => {
