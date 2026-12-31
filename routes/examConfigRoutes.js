@@ -2,12 +2,12 @@ import express from "express";
 import { authorize, checkPermission } from "../Middlewares/auth.js";
 import AssessmentConfig from "../models/AssessmentConfig.js";
 import { logAction } from "../models/AuditLog.js";
-import { validateConfig, calculate } from "../utils/assessment.js";
+import { validateConfig, calculate, gradeFor } from "../utils/assessment.js";
 
 const router = express.Router();
 router.use(authorize("admin", "moderator"), checkPermission("results"));
 
-const FIELDS = ["name", "academicYear", "classes", "subject", "method", "bestOf", "papers", "bands", "passMark"];
+const FIELDS = ["name", "academicYear", "classes", "subject", "method", "bestOf", "outOf", "papers", "purpose", "scale", "scaleMax", "usePoints", "bands", "passMark"];
 const pick = (body) =>
   Object.fromEntries(FIELDS.filter((f) => f in body).map((f) => [f, body[f] === "" ? undefined : body[f]]));
 
@@ -19,8 +19,9 @@ const run = (handler) => async (req, res) => {
     res.status(bad ? 400 : 500).json({ message: bad ? "Check the values entered" : "Something went wrong", error: err.message });
   }
 };
-const audit = (req, action, doc) =>
-  logAction({ actor: req.user, action, targetType: "AssessmentConfig", targetId: doc._id, details: doc.toObject(), req });
+const audit = (req, action, doc, before) =>
+  logAction({ actor: req.user, action, targetType: "AssessmentConfig", targetId: doc._id, details: { before, after: doc.toObject() }, req });
+const activation = (req) => ({ status: "active", activatedBy: req.user._id, activatedAt: new Date() });
 const find = async (req, res, status) => {
   const doc = await AssessmentConfig.findById(req.params.id);
   if (!doc) res.status(404).json({ message: "Not found" });
@@ -31,9 +32,11 @@ const find = async (req, res, status) => {
 
 /** another active setup for the same subject (or general) covering one of these classes */
 const findClash = async (config, family) => {
+  if (config.purpose === "overall") return null; // chosen by name in the overall rules
   const others = await AssessmentConfig.find({
     kind: config.kind,
     status: "active",
+    purpose: { $ne: "overall" },
     academicYear: config.academicYear,
     subject: config.subject || null,
     ...(family && { family: { $ne: family } }),
@@ -50,10 +53,15 @@ router.get("/", run(async (req, res) => {
   res.json({ items });
 }));
 
+/** papers: { config, marks }; grading: { config, samples: [72, 49.5] } */
 router.post("/preview", run(async (req, res) => {
-  const { config, marks } = req.body;
+  const { config, marks, samples = [] } = req.body;
   const error = validateConfig(config);
-  const result = error ? { error } : calculate(config, marks || {});
+  if (error) return res.status(400).json({ message: error });
+  if (config.kind === "grading") {
+    return res.json({ results: samples.map((value) => ({ value, band: gradeFor(Number(value), config.bands) })) });
+  }
+  const result = calculate(config, marks || {});
   if (result.error) return res.status(400).json({ message: result.error });
   res.json(result);
 }));
@@ -72,16 +80,17 @@ router.post("/apply", run(async (req, res) => {
   const last = previous && (await AssessmentConfig.findOne({ family: previous.family }).sort({ version: -1 }));
   const doc = await AssessmentConfig.create({
     ...data,
-    status: "active",
+    ...activation(req),
+    createdBy: req.user._id,
     ...(previous && { family: previous.family, version: last.version + 1 }),
   });
   await AssessmentConfig.updateMany({ family: doc.family, status: "active", _id: { $ne: doc._id } }, { status: "archived" });
-  await audit(req, "ASSESSMENT_CONFIG_ACTIVATED", doc);
+  await audit(req, "ASSESSMENT_CONFIG_ACTIVATED", doc, previous?.toObject());
   res.status(201).json({ item: doc });
 }));
 
 router.post("/", run(async (req, res) => {
-  const doc = await AssessmentConfig.create({ ...pick(req.body), kind: req.body.kind });
+  const doc = await AssessmentConfig.create({ ...pick(req.body), kind: req.body.kind, createdBy: req.user._id });
   await audit(req, "ASSESSMENT_CONFIG_CREATED", doc);
   res.status(201).json({ item: doc });
 }));
@@ -89,15 +98,16 @@ router.post("/", run(async (req, res) => {
 router.put("/:id", run(async (req, res) => {
   const doc = await find(req, res, "draft");
   if (!doc) return;
-  await doc.set(pick(req.body)).save();
-  await audit(req, "ASSESSMENT_CONFIG_EDITED", doc);
+  const before = doc.toObject();
+  await doc.set({ ...pick(req.body), updatedBy: req.user._id }).save();
+  await audit(req, "ASSESSMENT_CONFIG_EDITED", doc, before);
   res.json({ item: doc });
 }));
 
 router.delete("/:id", run(async (req, res) => {
   const doc = await find(req, res, "draft");
   if (!doc) return;
-  await audit(req, "ASSESSMENT_CONFIG_DELETED", doc);
+  await audit(req, "ASSESSMENT_CONFIG_DELETED", doc, doc.toObject());
   await doc.deleteOne();
   res.json({ message: "Deleted" });
 }));
@@ -111,7 +121,7 @@ router.post("/:id/activate", run(async (req, res) => {
   if (clash) return res.status(400).json({ message: clashMessage(clash) });
 
   await AssessmentConfig.updateMany({ family: doc.family, status: "active" }, { status: "archived" });
-  doc.status = "active";
+  doc.set(activation(req));
   await doc.save();
   await audit(req, "ASSESSMENT_CONFIG_ACTIVATED", doc);
   res.json({ item: doc });
@@ -120,9 +130,9 @@ router.post("/:id/activate", run(async (req, res) => {
 router.post("/:id/duplicate", run(async (req, res) => {
   const doc = await find(req, res);
   if (!doc) return;
-  const { _id, createdAt, updatedAt, ...copy } = doc.toObject();
+  const { _id, createdAt, updatedAt, activatedAt, activatedBy, updatedBy, ...copy } = doc.toObject();
   const last = await AssessmentConfig.findOne({ family: doc.family }).sort({ version: -1 });
-  const item = await AssessmentConfig.create({ ...copy, status: "draft", version: last.version + 1 });
+  const item = await AssessmentConfig.create({ ...copy, status: "draft", version: last.version + 1, createdBy: req.user._id });
   await audit(req, "ASSESSMENT_CONFIG_DUPLICATED", item);
   res.status(201).json({ item });
 }));
@@ -130,7 +140,7 @@ router.post("/:id/duplicate", run(async (req, res) => {
 router.post("/:id/archive", run(async (req, res) => {
   const doc = await find(req, res, "active");
   if (!doc) return;
-  doc.status = "archived";
+  doc.set({ status: "archived", updatedBy: req.user._id });
   await doc.save();
   await audit(req, "ASSESSMENT_CONFIG_ARCHIVED", doc);
   res.json({ item: doc });
