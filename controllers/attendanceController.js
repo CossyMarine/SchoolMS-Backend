@@ -143,9 +143,11 @@ export const getOverview = async (req, res) => {
       const todayStatus = doc ? "marked"
         : isSchoolDay(cal.school, cal.entries, today, c._id, stream) ? "pending" : "not_required";
       const name = [c.name, stream].filter(Boolean).join(" ");
+      const todayTally = doc ? tally(doc.records) : null;
+      const rate = todayTally?.rate != null ? Math.round(todayTally.rate) : null;
       return {
-        classId: c._id, name, stream, teacher, todayStatus, missing,
-        today: doc ? tally(doc.records) : null,
+        classId: c._id, name, stream, teacher, todayStatus, missing, rate,
+        today: todayTally,
         closedReason: closure(cal.entries, today, c._id, stream)?.title || null,
         explanation: missing.length
           ? `${name} (${teacher || "no class teacher"}) skipped ${missing.length} day(s), oldest ${missing[0]}.`
@@ -233,6 +235,68 @@ export const getClassAttendance = async (req, res) => {
       return { ...s, ...tally(records), absentStreak: absentStreak(records.map((r) => r.status)) };
     }),
   });
+};
+
+/** @route GET /api/attendance/class/:classId?stream&from&to */
+export const getClassDetail = async (req, res) => {
+  const { classId } = req.params;
+  const stream = req.query.stream || "";
+  if (!mongoose.isValidObjectId(classId)) return fail(res, "Invalid class");
+
+  const cal = await loadCalendar();
+  const today = todayKey();
+  const term = termInfo(cal.school, today);
+  const from = req.query.from || term?.opens || `${today.slice(0, 4)}-01-01`;
+  const to = req.query.to || today;
+  if (!isKey(from) || !isKey(to) || from > to || addDays(from, 400) < to) return fail(res, "Invalid dates");
+
+  const [docs, students] = await Promise.all([
+    Attendance.find({ class: classId, stream: streamFilter(stream), date: between(from, to) }).sort({ date: 1 }).lean(),
+    Student.find({ class: classId, status: "active", ...(stream && { stream }) })
+      .select("firstName lastName admissionNumber guardians.name guardians.phone guardians.relationship")
+      .sort({ lastName: 1, firstName: 1 }).lean(),
+  ]);
+
+  const byDay = new Map(docs.map((d) => [key(d.date), d]));
+  const attended = (s) => s === "present" || s === "late";
+  const percent = (list) => {
+    const counted = list.filter((s) => s !== "excused");
+    return counted.length ? Math.round((counted.filter(attended).length / counted.length) * 100) : null;
+  };
+
+  const days = [];
+  for (let k = from; k <= to; k = addDays(k, 1)) {
+    if ([0, 6].includes(toDate(k).getUTCDay())) continue;
+    const doc = byDay.get(k);
+    const closed = closure(cal.entries, k, classId, stream);
+    const start = cal.school.attendanceStartDate;
+    let state = "none";
+    if (doc) state = "marked";
+    else if (closed) state = "closed";
+    else if (termFor(cal.school, k) && start && k >= start && k < today) state = "missing";
+    days.push({ date: k, state, reason: closed?.title || null, rate: doc ? percent(doc.records.map((r) => r.status)) : null });
+  }
+
+  const rows = students.map((s) => {
+    const history = docs.flatMap((d) => {
+      const r = d.records.find((x) => String(x.student) === String(s._id));
+      return r ? [{ date: key(d.date), status: r.status }] : [];
+    });
+    const statuses = history.map((h) => h.status);
+    let streak = 0;
+    for (let i = statuses.length - 1; i >= 0 && statuses[i] === "absent"; i--) streak++;
+    return {
+      ...s,
+      present: statuses.filter(attended).length,
+      absent: statuses.filter((x) => x === "absent").length,
+      late: statuses.filter((x) => x === "late").length,
+      rate: percent(statuses),
+      streak,
+      recent: history.slice(-30),
+    };
+  });
+
+  res.json({ from, to, days, students: rows });
 };
 
 /** @route GET /api/attendance/rankings?classId&stream&from&to&min */
