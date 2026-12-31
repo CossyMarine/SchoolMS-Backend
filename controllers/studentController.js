@@ -4,12 +4,12 @@ import Class from "../models/Class.js";
 import School from "../models/School.js";
 import Dorm from "../models/Dorm.js";
 import Counter from "../models/Counter.js";
-import FeeInvoice from "../models/FeeInvoice.js";
 import { generateAdmissionNumber, formatAdmission } from "../utils/admissionNumber.js";
 import { logAction } from "../models/AuditLog.js";
 import { billNewStudents } from "./feeStructureController.js";
 import { cleanGuardians, linkParentAccounts } from "../utils/guardians.js";
 import { closeExited } from "../utils/closeExited.js";
+import { dueByStudent } from "../utils/feeDue.js";
 
 const STATUSES = ["active", "transferred", "graduated", "suspended", "archived"];
 const GENDERS = ["male", "female"];
@@ -39,25 +39,12 @@ const currentAcademicYear = async () => {
   return school.academicYears.find((y) => y.isCurrent)?.year || null;
 };
 
-// billed / paid / balance per student for the given academic year
-async function feeTotals(studentIds, year) {
-  const map = new Map();
-  if (!studentIds.length) return map;
-  const match = { student: { $in: studentIds } };
-  if (year) match.academicYear = year;
-  const rows = await FeeInvoice.aggregate([
-    { $match: match },
-    { $group: { _id: "$student", billed: { $sum: "$totalExpected" }, paid: { $sum: "$totalPaid" } } },
-  ]);
-  rows.forEach((r) =>
-    map.set(String(r._id), {
-      billed: r.billed,
-      paid: r.paid,
-      balance: Math.max(0, r.billed - r.paid),
-      hasInvoice: true,
-    })
+// school fees per student: this year's billed/paid, and what is due now (including earlier years)
+async function feeTotals(studentIds) {
+  const due = await dueByStudent(studentIds);
+  return new Map(
+    [...due].map(([id, f]) => [id, { billed: f.billed, paid: f.paid, balance: f.totalDue, hasInvoice: f.hasInvoice }])
   );
-  return map;
 }
 
 // Resolves gender + dorm for a new admission against the school's configured
@@ -203,7 +190,7 @@ export const admitStudent = async (req, res) => {
 // GET /api/students?classId=&stream=&status=&search=&gender=&dormId=
 //   status: active (default) | suspended | transferred | graduated | archived | all
 // Every student comes back with `fees: { billed, paid, balance, hasInvoice }`
-// for the current academic year.
+// (school fees; balance is what is due now).
 export const listStudents = async (req, res) => {
   try {
     const { classId, stream, status, search, gender, dormId } = req.query;
@@ -236,7 +223,7 @@ export const listStudents = async (req, res) => {
       currentAcademicYear(),
     ]);
 
-    const fees = await feeTotals(students.map((s) => s._id), year);
+    const fees = await feeTotals(students.map((s) => s._id));
     const noFees = { billed: 0, paid: 0, balance: 0, hasInvoice: false };
 
     res.json({
@@ -258,12 +245,12 @@ export const getStudentStats = async (req, res) => {
       Student.find({ status: "active" }).select("_id").lean(),
     ]);
     const counts = Object.fromEntries(byStatus.map((r) => [r._id, r.n]));
-    const fees = await feeTotals(active.map((s) => s._id), year);
+    const fees = await feeTotals(active.map((s) => s._id));
 
     let owing = 0, cleared = 0, noInvoice = 0, arrears = 0;
     for (const s of active) {
       const f = fees.get(String(s._id));
-      if (!f) noInvoice++;
+      if (!f?.hasInvoice) noInvoice++;
       else if (f.balance > 0) { owing++; arrears += f.balance; }
       else cleared++;
     }
