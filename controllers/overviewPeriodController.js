@@ -8,6 +8,7 @@ import Payment from "../models/Payment.js";
 import Attendance from "../models/Attendance.js";
 import Exam from "../models/Exam.js";
 import Result from "../models/Result.js";
+import { feeContext } from "../utils/feeDue.js";
 
 const TZ = "+03:00";
 const TERMS = { t1: 0, t2: 1, t3: 2 };
@@ -67,9 +68,10 @@ export const getOverviewPeriod = async (req, res) => {
     const studentBy = new Map(students.map((s) => [String(s._id), s]));
     const className = new Map(classes.map((c) => [String(c._id), c.name]));
 
-    const [invoices, payments, attendance, subjectMeans] = await Promise.all([
+    const [bills, ctx, payments, attendance, subjectMeans] = await Promise.all([
       FeeInvoice.find({ student: { $in: ids }, ...yearFilter, ...termFilter })
-        .select("student totalExpected totalPaid balance").lean(),
+        .select("student academicYear term lineItems.amountExpected lineItems.amountPaid lineItems.separate").lean(),
+      feeContext(),
       Payment.find({ student: { $in: ids }, paymentDate: between })
         .select("receiptNumber student amount status paymentDate")
         .sort({ paymentDate: -1 }).lean(),
@@ -99,10 +101,25 @@ export const getOverviewPeriod = async (req, res) => {
     const subjects = await Subject.find({ _id: { $in: subjectMeans.map((s) => s._id) } }).select("name").lean();
     const subjectName = new Map(subjects.map((s) => [String(s._id), s.name]));
 
+    // school fees only; a term counts as owed once it has started
+    const invoices = bills.map((i) => {
+      const lines = i.lineItems.filter((li) => !li.separate);
+      const expected = sum(lines, (li) => li.amountExpected);
+      const paid = sum(lines, (li) => li.amountPaid);
+      const due = !ctx.isUpcoming(i);
+      return {
+        student: i.student,
+        paid,
+        billed: due ? expected : 0,
+        duePaid: due ? paid : 0,
+        balance: due ? Math.max(0, expected - paid) : 0,
+      };
+    });
+
     const completed = payments.filter((p) => p.status === "completed");
-    const billed = sum(invoices, (i) => i.totalExpected);
-    const arrears = sum(invoices, (i) => Math.max(0, i.balance));
-    const collected = byDate ? sum(completed, (p) => p.amount) : sum(invoices, (i) => i.totalPaid);
+    const billed = sum(invoices, (i) => i.billed);
+    const arrears = sum(invoices, (i) => i.balance);
+    const collected = byDate ? sum(completed, (p) => p.amount) : sum(invoices, (i) => i.paid);
     const classOf = (studentId) => String(studentBy.get(String(studentId))?.class);
 
     const classFees = classes.map((c) => {
@@ -110,8 +127,8 @@ export const getOverviewPeriod = async (req, res) => {
       const inv = invoices.filter(mine);
       return {
         name: c.name,
-        collected: byDate ? sum(completed.filter(mine), (p) => p.amount) : sum(inv, (i) => i.totalPaid),
-        arrears: sum(inv, (i) => Math.max(0, i.balance)),
+        collected: byDate ? sum(completed.filter(mine), (p) => p.amount) : sum(inv, (i) => i.paid),
+        arrears: sum(inv, (i) => i.balance),
       };
     });
 
@@ -124,7 +141,7 @@ export const getOverviewPeriod = async (req, res) => {
       billed,
       collected,
       arrears,
-      collectionRate: byDate ? null : pct(collected, billed),
+      collectionRate: byDate ? null : pct(sum(invoices, (i) => i.duePaid), billed),
       owing: new Set(invoices.filter((i) => i.balance > 0).map((i) => String(i.student))).size,
       attendance: pct(present, marked),
       absentPerDay: attendance.length ? Math.round((marked - present) / attendance.length) : null,
